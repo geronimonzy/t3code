@@ -8,6 +8,22 @@ import * as DesktopAppSettings from "../../settings/DesktopAppSettings.ts";
 import * as IpcChannels from "../channels.ts";
 import { makeIpcMethod, makeSyncIpcMethod } from "../DesktopIpc.ts";
 
+import {
+  setBrowserRendererReady,
+  isServiceBrowserConnected,
+} from "../../preview/ServiceBrowserBridge.ts";
+export const setServiceBrowserReady = makeIpcMethod({
+  channel: IpcChannels.SET_SERVICE_BROWSER_READY_CHANNEL,
+  payload: Schema.Boolean,
+  result: Schema.Void,
+  handler: (ready) => Effect.sync(() => setBrowserRendererReady(ready)),
+});
+export const getServiceBrowserConnected = makeSyncIpcMethod({
+  channel: IpcChannels.GET_SERVICE_BROWSER_CONNECTED_CHANNEL,
+  result: Schema.Boolean,
+  handler: () => Effect.sync(isServiceBrowserConnected),
+});
+
 export const getLocalEnvironmentEnabled = makeSyncIpcMethod({
   channel: IpcChannels.GET_LOCAL_ENVIRONMENT_ENABLED_CHANNEL,
   result: Schema.Boolean,

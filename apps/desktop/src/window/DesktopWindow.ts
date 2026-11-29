@@ -1,3 +1,4 @@
+import { setBrowserRendererReady } from "../preview/ServiceBrowserBridge.ts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -997,7 +998,11 @@ export const make = Effect.gen(function* () {
         );
       },
     );
+    window.webContents.on("did-start-navigation", ({ isMainFrame, isSameDocument }) => {
+      if (isMainFrame && !isSameDocument) setBrowserRendererReady(false);
+    });
     window.webContents.on("render-process-gone", (_event, details) => {
+      setBrowserRendererReady(false);
       const recoverable =
         details.reason === "crashed" ||
         details.reason === "oom" ||
@@ -1092,6 +1097,7 @@ export const make = Effect.gen(function* () {
     }
 
     window.on("closed", () => {
+      setBrowserRendererReady(false);
       if (!backendHasStarted) mainClosedDuringStartup = true;
       clearDevelopmentLoadRetry();
       clearBoundsPersist();

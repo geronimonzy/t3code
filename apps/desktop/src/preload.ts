@@ -162,6 +162,19 @@ contextBridge.exposeInMainWorld("desktopBridge", {
     ipcRenderer.sendSync(IpcChannels.GET_LOCAL_ENVIRONMENT_ENABLED_CHANNEL) !== false,
   setLocalEnvironmentEnabled: (enabled) =>
     ipcRenderer.invoke(IpcChannels.SET_LOCAL_ENVIRONMENT_ENABLED_CHANNEL, enabled),
+  setServiceBrowserReady: (ready) =>
+    ipcRenderer.invoke(IpcChannels.SET_SERVICE_BROWSER_READY_CHANNEL, ready),
+  getServiceBrowserConnected: () =>
+    ipcRenderer.sendSync(IpcChannels.GET_SERVICE_BROWSER_CONNECTED_CHANNEL) === true,
+  onServiceBrowserConnected: (listener) => {
+    const wrapped = (_event: Electron.IpcRendererEvent, value: unknown) => {
+      if (typeof value === "boolean") listener(value);
+    };
+    ipcRenderer.on(IpcChannels.SERVICE_BROWSER_CONNECTED_CHANNEL, wrapped);
+    return () => {
+      ipcRenderer.removeListener(IpcChannels.SERVICE_BROWSER_CONNECTED_CHANNEL, wrapped);
+    };
+  },
   getHostEnvironmentId: () => ipcRenderer.invoke(IpcChannels.GET_HOST_ENVIRONMENT_ID_CHANNEL),
   getClientSettings: () => ipcRenderer.invoke(IpcChannels.GET_CLIENT_SETTINGS_CHANNEL),
   setClientSettings: (settings) =>

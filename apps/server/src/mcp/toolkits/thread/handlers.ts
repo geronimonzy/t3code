@@ -1,3 +1,4 @@
+import { latestContextUsage } from "./contextUsage.ts";
 import {
   type CommandId,
   type RuntimeRequestId,
@@ -143,6 +144,35 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         runCount: task.runCount,
         nextRunAt: task.nextRunAt,
       };
+    }),
+  ),
+  t3_context_usage: McpToolAccess.reads(() =>
+    Effect.gen(function* () {
+      const { projection } = yield* readThread(
+        undefined,
+        ["providerTurns", "providerThreads", "turnItems"],
+        {
+          turnItemTypes: ["compaction"],
+          turnItemStatuses: ["completed"],
+          excludeRolledBackUsage: true,
+        },
+      );
+      const active = projection.providerThreads.find(
+        (thread) => thread.id === projection.thread.activeProviderThreadId,
+      );
+      const turns = projection.providerTurns.filter(
+        (turn) => !active || turn.providerThreadId === active.id,
+      );
+      const compaction = projection.turnItems.findLast(
+        (item) =>
+          item.type === "compaction" &&
+          (!active || !item.providerThreadId || item.providerThreadId === active.id),
+      );
+      return latestContextUsage(
+        turns,
+        active,
+        compaction?.type === "compaction" ? compaction : undefined,
+      );
     }),
   ),
   t3_thread_search: McpToolAccess.reads((input) =>

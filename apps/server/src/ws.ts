@@ -1260,7 +1260,9 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
     ) {
       const coalesced = coalesceShellApplicationEvents(events);
       const threadIds = coalesced.flatMap((stored) =>
-        "aggregateKind" in stored ? [] : [stored.event.threadId],
+        "aggregateKind" in stored
+          ? []
+          : [stored.event.threadId, ...(stored.parentThreadId ? [stored.parentThreadId] : [])],
       );
       // A failed batch can't name its thread, so the scalar reads below report which one is bad.
       const batch =
@@ -1289,7 +1291,13 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
               batchedShells === null
                 ? yield* threadManagement.getThreadShell(threadId)
                 : (batchedShells.get(threadId) ?? null);
-            return shellStreamItemFromThreadShell({ stored, shell });
+            const item = shellStreamItemFromThreadShell({ stored, shell });
+            if (!stored.parentThreadId) return item;
+            const parent =
+              batchedShells === null
+                ? yield* threadManagement.getThreadShell(stored.parentThreadId)
+                : batchedShells.get(stored.parentThreadId);
+            return parent && parent.archivedAt === null ? { ...item, parentShell: parent } : item;
           }),
         { concurrency: 8 },
       );

@@ -155,9 +155,9 @@ export const bufferShellLiveStream = <E, R>(
         case "project.removed":
           return `project:${item.projectId}`;
         case "thread.updated":
-          return `thread:${item.location}:${item.thread.id}`;
+          return `thread:${item.location}:${item.thread.id}:${item.parentShell?.id ?? ""}`;
         case "thread.removed":
-          return `thread:${item.location}:${item.threadId}`;
+          return `thread:${item.location}:${item.threadId}:${item.parentShell?.id ?? ""}`;
       }
     },
     limits,
@@ -529,6 +529,7 @@ export type ShellApplicationEvent =
   | {
       readonly sequence: number;
       readonly event: Pick<OrchestrationV2StoredEvent["event"], "threadId">;
+      readonly parentThreadId?: OrchestrationV2ThreadShell["id"];
       readonly acknowledgesCommand?: true;
     };
 
@@ -578,20 +579,29 @@ export function shouldPublishShellApplicationEvent(
   );
 }
 
-/** Shell updates refetch an aggregate; drop transcript bodies before retaining an event. */
+/**
+ * Shell updates refetch an aggregate; drop transcript bodies before retaining an event.
+ * A delegated child and its parent can change at the same sequence. Carry both in one delta.
+ */
 export function toShellApplicationEvent(stored: ApplicationStoredEvent): ShellApplicationEvent {
-  return "aggregateKind" in stored
-    ? {
-        aggregateKind: stored.aggregateKind,
-        aggregateId: stored.aggregateId,
-        type: stored.type,
-        sequence: stored.sequence,
-      }
-    : {
-        sequence: stored.sequence,
-        event: { threadId: stored.event.threadId },
-        ...(ACKNOWLEDGED_THREAD_EVENTS.has(stored.event.type) && { acknowledgesCommand: true }),
-      };
+  if ("aggregateKind" in stored) {
+    return {
+      aggregateKind: stored.aggregateKind,
+      aggregateId: stored.aggregateId,
+      type: stored.type,
+      sequence: stored.sequence,
+    };
+  }
+  const threadId =
+    stored.event.type === "subagent.updated" && stored.event.payload.childThreadId !== null
+      ? stored.event.payload.childThreadId
+      : stored.event.threadId;
+  return {
+    sequence: stored.sequence,
+    event: { threadId },
+    ...(threadId !== stored.event.threadId && { parentThreadId: stored.event.threadId }),
+    ...(ACKNOWLEDGED_THREAD_EVENTS.has(stored.event.type) && { acknowledgesCommand: true }),
+  };
 }
 
 export function coalesceShellApplicationEvents<A extends ShellApplicationEvent>(
@@ -602,7 +612,7 @@ export function coalesceShellApplicationEvents<A extends ShellApplicationEvent>(
     const key =
       "aggregateKind" in stored
         ? `project:${stored.aggregateId}`
-        : `thread:${stored.event.threadId}`;
+        : `thread:${stored.event.threadId}:${stored.parentThreadId ?? ""}`;
     const previous = latestByAggregate.get(key);
     latestByAggregate.set(
       key,
@@ -792,6 +802,7 @@ export function skipUnchangedThreadShells<A extends OrchestrationV2ShellStreamIt
     return stream.pipe(
       Stream.filterEffect((item) =>
         Effect.map(Clock.currentTimeMillis, (now) => {
+          if ("parentShell" in item && item.parentShell) lastSent.delete(item.parentShell.id);
           if (item.kind === "thread.removed") {
             lastSent.delete(item.threadId);
             return true;
@@ -799,6 +810,7 @@ export function skipUnchangedThreadShells<A extends OrchestrationV2ShellStreamIt
           if (item.kind !== "thread.updated") return true;
           const previous = lastSent.get(item.thread.id);
           if (
+            !item.parentShell &&
             previous !== undefined &&
             !("acknowledgesCommand" in item) &&
             now - previous.sentAt < UNCHANGED_THREAD_SHELL_RESEND_MS &&

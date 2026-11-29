@@ -135,6 +135,9 @@ export function applyShellStreamEvent(
 ): OrchestrationV2ShellSnapshot {
   if (event.sequence <= snapshot.snapshotSequence) return snapshot;
 
+  if ("parentShell" in event && event.parentShell) {
+    snapshot = { ...snapshot, threads: upsertById(snapshot.threads, event.parentShell) };
+  }
   switch (event.kind) {
     case "project.updated": {
       // Enrichment is async. A project mutation can land with null
@@ -232,6 +235,7 @@ export function applyShellStreamEvents(
   let sequence = snapshot.snapshotSequence;
   for (const event of events) {
     if (event.sequence <= sequence) continue;
+    if ("parentShell" in event && event.parentShell) threads.set(event.parentShell);
     switch (event.kind) {
       case "project.updated":
         projects.set(retainRepositoryIdentity(projects.get(event.project.id), event.project));

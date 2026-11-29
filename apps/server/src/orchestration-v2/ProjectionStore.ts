@@ -45,6 +45,7 @@ import type {
   OrchestrationV2Run,
   OrchestrationV2RuntimeRequest,
   OrchestrationV2Subagent,
+  OrchestrationV2SubagentStatus,
   OrchestrationV2ThreadShellSnapshot,
   OrchestrationV2ShellThreadStatus,
   OrchestrationV2ThreadShell,
@@ -74,6 +75,7 @@ import {
   OrchestrationV2RunJson as OrchestrationV2RunJsonSchema,
   OrchestrationV2RuntimeRequestJson as OrchestrationV2RuntimeRequestJsonSchema,
   OrchestrationV2SubagentJson as OrchestrationV2SubagentJsonSchema,
+  OrchestrationV2SubagentStatus as OrchestrationV2SubagentStatusSchema,
   OrchestrationV2TurnItemJson as OrchestrationV2TurnItemJsonSchema,
   orchestrationV2RunWorkStartedAt,
   RunId,
@@ -376,6 +378,7 @@ const PROMPT_NARROWING_BLOCKING_FILTERS = [
   "runIds",
   "runStatuses",
   "latestRunLimit",
+  "excludeRolledBackUsage",
   "turnItemRunId",
   "turnItemRunIds",
   "turnItemNodeIds",
@@ -408,6 +411,8 @@ export interface ProjectionRecordFilter {
   /** Keeps the run `latestExecutedRun` picks even when `runStatuses` excludes it. Ignores `includeLatestRun`. */
   readonly includeLatestExecutedRun?: true;
   readonly providerTurnThreadIds?: ReadonlyArray<ProviderThreadId>;
+  /** Excludes provider turns and turn items belonging to rolled-back runs. */
+  readonly excludeRolledBackUsage?: true;
   /** Only the provider turn whose token usage was updated last. */
   readonly latestProviderTurnUsageOnly?: true;
   readonly runtimeRequestStatuses?: ReadonlyArray<OrchestrationV2RuntimeRequest["status"]>;
@@ -1273,6 +1278,8 @@ export type AgentAwarenessThread = ProjectThreadAwarenessV2Input["thread"] &
     | "hasActionableProposedPlan"
   >;
 
+const isSubagentStatus = Schema.is(OrchestrationV2SubagentStatusSchema);
+
 type ShellThreadRow = {
   readonly fork_run_ids_json: string | null;
   readonly thread_id: string;
@@ -1305,6 +1312,7 @@ type ShellThreadRow = {
   readonly latest_user_message_at: string | null;
   readonly latest_user_authored_message_at: string | null;
   readonly has_actionable_proposed_plan: number;
+  readonly subagent_status: string | null;
 };
 
 type ShellRunRow = {
@@ -2176,6 +2184,7 @@ type ShellThreadState = {
   readonly pendingBackgroundTasks: OrchestrationV2ThreadShell["pendingBackgroundTasks"];
   readonly providerInstanceHistory: OrchestrationV2ThreadShell["providerInstanceHistory"];
   readonly goal: OrchestrationV2ThreadShell["goal"];
+  readonly subagentStatus: OrchestrationV2SubagentStatus | null;
   readonly itemCount: number;
   readonly runlessItemCount: number;
   readonly updatedAt: OrchestrationV2ThreadProjection["updatedAt"];
@@ -2344,6 +2353,7 @@ function shellFromState(input: {
     activityRunStatus: input.state.activityRunStatus,
     activityRunStartedAt: input.state.activityRunStartedAt,
     status: input.state.latestRunStatus,
+    ...(input.state.subagentStatus === null ? {} : { subagentStatus: input.state.subagentStatus }),
     lastError: input.state.lastError,
     lastErrorClass: input.state.lastErrorClass,
     lastErrorCode: input.state.lastErrorCode,
@@ -3863,6 +3873,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         ${filter?.turnItemRequestIds === undefined ? sql`` : sql`AND json_extract(payload_json, '$.requestId') IN (SELECT value FROM json_each(${encodeIdList(filter.turnItemRequestIds)}))`}
         ${filter?.turnItemTypes === undefined ? sql`` : sql`AND type IN (SELECT value FROM json_each(${encodeIdList(filter.turnItemTypes)}))`}
         ${filter?.turnItemStatuses === undefined ? sql`` : sql`AND status IN (SELECT value FROM json_each(${encodeIdList(filter.turnItemStatuses)}))`}
+        ${
+          filter?.excludeRolledBackUsage
+            ? sql`AND (run_id IS NULL OR run_id NOT IN (
+                SELECT run_id FROM orchestration_v2_projection_runs
+                WHERE thread_id = ${threadId} AND status = 'rolled_back'
+              ))`
+            : sql``
+        }
         ${filter?.turnItemRunId === undefined ? sql`` : sql`AND run_id = ${filter.turnItemRunId}`}
         ${filter?.turnItemNodeIds === undefined ? sql`` : sql`AND node_id IN (SELECT value FROM json_each(${encodeIdList(filter.turnItemNodeIds)}))`}
         ${filter?.turnItemRunIds === undefined ? sql`` : turnItemRunIdsMatch(threadId, filter.turnItemRunIds)}
@@ -4566,6 +4584,19 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   : sql`AND run_attempt_id IN (
                       SELECT attempt_id FROM orchestration_v2_projection_run_attempts
                       WHERE thread_id = ${threadId} ${inRecentRuns("run_id")})`
+              }
+              ${
+                filter?.excludeRolledBackUsage
+                  ? sql`AND NOT EXISTS (
+                      SELECT 1 FROM orchestration_v2_projection_runs r
+                      WHERE r.status = 'rolled_back' AND r.run_id = COALESCE(
+                        (SELECT a.run_id FROM orchestration_v2_projection_run_attempts a
+                         WHERE a.attempt_id = orchestration_v2_projection_provider_turns.run_attempt_id),
+                        (SELECT n.run_id FROM orchestration_v2_projection_nodes n
+                         WHERE n.node_id = orchestration_v2_projection_provider_turns.node_id)
+                      )
+                    )`
+                  : sql``
               }
               ${filter?.providerTurnAttemptIds === undefined ? sql`` : sql`AND run_attempt_id IN (SELECT value FROM json_each(${encodeIdList(filter.providerTurnAttemptIds)}))`}
               ${filter?.providerTurnThreadIds === undefined ? sql`` : sql`AND provider_thread_id IN (SELECT value FROM json_each(${encodeIdList(filter.providerTurnThreadIds)}))`}
@@ -8719,7 +8750,21 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 WHERE plan.thread_id = t.thread_id
                   AND plan.kind = 'proposed_plan'
                   AND plan.status = 'active'
-              ) AS has_actionable_proposed_plan
+              ) AS has_actionable_proposed_plan,
+              -- A subagent's child thread has no runs; its live status is the
+              -- parent's subagent record (child_thread_id index). A delegated
+              -- child gets one record per delegate_task/thread_send, so a live
+              -- follow-up wins over a newer settled one.
+              (
+                SELECT subagent.status
+                FROM orchestration_v2_projection_subagents subagent
+                WHERE subagent.child_thread_id = t.thread_id
+                ORDER BY
+                  subagent.status IN ('pending', 'running', 'waiting') DESC,
+                  subagent.updated_at DESC,
+                  subagent.subagent_id DESC
+                LIMIT 1
+              ) AS subagent_status
             FROM orchestration_v2_projection_threads t
             LEFT JOIN orchestration_v2_projection_runs active ON active.run_id = (
               SELECT r.run_id
@@ -9510,6 +9555,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             providerThreadsByThreadId.get(thread.id) ?? [],
             thread.activeProviderThreadId,
           ),
+          subagentStatus: isSubagentStatus(row.subagent_status) ? row.subagent_status : null,
           itemCount: shellItemCountsByThreadId.get(thread.id)?.itemCount ?? 0,
           runlessItemCount: shellItemCountsByThreadId.get(thread.id)?.runlessItemCount ?? 0,
           updatedAt: thread.updatedAt,
@@ -9848,6 +9894,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             t.thread_id IN (
               SELECT r.thread_id FROM orchestration_v2_projection_runs r
               WHERE r.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
+            )
+            OR t.thread_id IN (
+              SELECT subagent.child_thread_id FROM orchestration_v2_projection_subagents subagent
+              WHERE subagent.child_thread_id IS NOT NULL AND subagent.status IN ('pending', 'running', 'waiting')
             )
             OR t.thread_id IN (
               SELECT request.thread_id FROM orchestration_v2_projection_runtime_requests request

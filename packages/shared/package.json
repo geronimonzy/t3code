@@ -3,6 +3,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./desktopBrowserProof": {
+      "types": "./src/desktopBrowserProof.ts",
+      "import": "./src/desktopBrowserProof.ts"
+    },
     "./png": {
       "types": "./src/png.ts",
       "import": "./src/png.ts"

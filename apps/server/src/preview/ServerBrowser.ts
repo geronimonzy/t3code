@@ -712,6 +712,7 @@ const make = Effect.gen(function* () {
   const previewBrowser = yield* PreviewBrowser.PreviewBrowser;
   const desktopChannel = yield* DesktopBrowserChannel.DesktopBrowserChannel;
   const agentTurns = yield* (yield* PreviewAgentActivity.PreviewAgentActivity).changes;
+  const browserScope = yield* Effect.scope;
   const runFork = Effect.runForkWith(yield* Effect.context<never>());
   const runPromise = Effect.runPromiseWith(yield* Effect.context<never>());
   const runSyncExit = Effect.runSyncExitWith(yield* Effect.context<never>());
@@ -1601,7 +1602,13 @@ const make = Effect.gen(function* () {
       await control.close().catch(constVoid);
       throw new ServerBrowserTabNotFoundError({ threadId: tab.threadId, tabId: tab.tabId });
     }
-    page.on("close", () => dropTab(tab, true));
+    const connection = desktopChannel.connectionIdentity;
+    page.on("close", () =>
+      dropTab(
+        tab,
+        !desktop || (desktopChannel.available && connection === desktopChannel.connectionIdentity),
+      ),
+    );
     page.on("crash", () => reopenCrashedTab(tab));
     tabs.set(key, tab);
     reportLiveTabs();
@@ -3846,10 +3853,28 @@ const make = Effect.gen(function* () {
 
   yield* desktopChannel.detached.pipe(
     Stream.runForEach((key) =>
-      Effect.sync(() => {
+      Effect.gen(function* () {
         const tab = tabs.get(tabKey(key.threadId, key.tabId));
         if (tab?.desktop) dropTab(tab, false);
-      }),
+        if (!key.connectionLost) return;
+        const threadId = ThreadId.make(key.threadId);
+        const { sessions } = yield* manager.list({ threadId });
+        const snapshot = sessions.find(
+          (session) => session.tabId === key.tabId && session.runtime === "server",
+        );
+        if (!snapshot) return;
+        yield* manager.markHeadless({ threadId, tabId: key.tabId });
+        yield* Effect.promise(() =>
+          ensureTab({
+            ...snapshot,
+            headless: true,
+            navStatus:
+              snapshot.navStatus._tag === "Idle"
+                ? snapshot.navStatus
+                : { _tag: "Loading", url: snapshot.navStatus.url, title: snapshot.navStatus.title },
+          }).catch(constVoid),
+        ).pipe(Effect.forkIn(browserScope));
+      }).pipe(Effect.ignore),
     ),
     Effect.forkScoped,
   );

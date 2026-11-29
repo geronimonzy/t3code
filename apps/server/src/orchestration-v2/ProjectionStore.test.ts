@@ -1239,6 +1239,17 @@ it.effect("a compacted thread reads every run, but records and prompts only for 
     yield* compaction(15, "running");
     assert.deepEqual(yield* read(), latest);
 
+    const usageRecords = yield* store.getThreadRecords(threadId, ["providerTurns", "turnItems"], {
+      excludeRolledBackUsage: true,
+      turnItemTypes: ["compaction"],
+      turnItemStatuses: ["completed"],
+    });
+    assert.deepEqual(
+      ordinals(usageRecords.providerTurns.map((turn) => turn.runAttemptId)),
+      all.filter((n) => n !== 13),
+    );
+    assert.deepEqual(ordinals(usageRecords.turnItems.map((item) => item.runId)), [7, 11]);
+
     // A named run and the run that holds a re-sent message are read too.
     assert.deepEqual(
       yield* read([runId(3)], messageId(6)),
@@ -2216,6 +2227,126 @@ const restartCancelledWorkSurvivesStaleRunUpdate = Effect.gen(function* () {
   const updated = (yield* store.getThreadProjection(threadId)).runs[0];
   assert.equal(updated?.status, "completed");
   assert.deepEqual(updated?.restartCancelledBackgroundWork, work);
+});
+
+// A subagent's child thread has no runs; its shell mirrors the parent's
+// subagent record through both shell reads (list and per-thread).
+const subagentChildShellMirrorsSubagentStatus = Effect.gen(function* () {
+  const store = yield* ProjectionStore.ProjectionStoreV2;
+  const now = yield* DateTime.now;
+  const later = DateTime.add(now, { seconds: 1 });
+  const parentThreadId = ThreadId.make("thread:subagent-shell-parent");
+  const childThreadId = ThreadId.make("thread:subagent-shell-child");
+  const projectId = ProjectId.make("project:subagent-shell");
+  const runId = RunId.make("run:subagent-shell");
+  const subagentId = NodeId.make("node:subagent-shell-task");
+  const threadFields = {
+    createdBy: "user" as const,
+    creationSource: "web" as const,
+    projectId,
+    providerInstanceId,
+    modelSelection,
+    runtimeMode: "full-access" as const,
+    interactionMode: "default" as const,
+    branch: null,
+    worktreePath: null,
+    activeProviderThreadId: null,
+    forkedFrom: null,
+    createdAt: now,
+    updatedAt: now,
+    archivedAt: null,
+    settledOverride: null,
+    settledAt: null,
+    lastVisitedAt: null,
+    deletedAt: null,
+  };
+  yield* store.apply({
+    id: EventId.make("event:subagent-shell:parent"),
+    type: "thread.created",
+    threadId: parentThreadId,
+    occurredAt: now,
+    payload: {
+      ...threadFields,
+      id: parentThreadId,
+      title: "Parent",
+      lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: parentThreadId },
+    },
+  });
+  yield* store.apply({
+    id: EventId.make("event:subagent-shell:child"),
+    type: "thread.created",
+    threadId: childThreadId,
+    occurredAt: now,
+    payload: {
+      ...threadFields,
+      id: childThreadId,
+      title: "Explore",
+      lineage: {
+        parentThreadId,
+        relationshipToParent: "subagent",
+        rootThreadId: parentThreadId,
+      },
+    },
+  });
+  const updateSubagent = (
+    status: "running" | "completed",
+    at: DateTime.Utc,
+    id: NodeId = subagentId,
+  ) =>
+    store.apply({
+      id: EventId.make(`event:subagent-shell:${id}:${status}`),
+      type: "subagent.updated",
+      threadId: parentThreadId,
+      runId,
+      nodeId: id,
+      driver,
+      providerInstanceId,
+      occurredAt: at,
+      payload: {
+        id,
+        threadId: parentThreadId,
+        runId,
+        parentNodeId: NodeId.make("node:subagent-shell-root"),
+        origin: "provider_native" as const,
+        createdBy: "agent" as const,
+        driver,
+        providerInstanceId,
+        providerThreadId: null,
+        childThreadId,
+        nativeTaskRef: null,
+        prompt: "Explore the repo.",
+        title: "Explore",
+        model: null,
+        status,
+        result: null,
+        startedAt: now,
+        completedAt: status === "completed" ? at : null,
+        updatedAt: at,
+      },
+    });
+  const shellStatuses = Effect.fnUntraced(function* (threadId: ThreadId) {
+    const listed = (yield* store.getShellSnapshot()).threads.find((row) => row.id === threadId);
+    const single = yield* store.getThreadShell(threadId);
+    return [listed?.subagentStatus, single?.subagentStatus];
+  });
+
+  assert.deepEqual(yield* shellStatuses(childThreadId), [undefined, undefined]);
+
+  yield* updateSubagent("running", now);
+  assert.deepEqual(yield* shellStatuses(childThreadId), ["running", "running"]);
+  yield* assertShellIndexCoversShells();
+
+  yield* updateSubagent("completed", later);
+  assert.deepEqual(yield* shellStatuses(childThreadId), ["completed", "completed"]);
+  // A follow-up message to the same child is a second record; while it runs it
+  // wins even when the first record settled later.
+  const followUpId = NodeId.make("node:subagent-shell-follow-up");
+  yield* updateSubagent("running", now, followUpId);
+  assert.deepEqual(yield* shellStatuses(childThreadId), ["running", "running"]);
+  yield* updateSubagent("completed", DateTime.add(later, { seconds: 1 }), followUpId);
+  assert.deepEqual(yield* shellStatuses(childThreadId), ["completed", "completed"]);
+  // The parent owns the record but is not a subagent thread.
+  assert.deepEqual(yield* shellStatuses(parentThreadId), [undefined, undefined]);
 });
 
 const threadWorktreePathsIncludeArchivedOnRequest = Effect.gen(function* () {
@@ -4153,6 +4284,11 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         [{ updated_at: DateTime.formatIso(updatedAt) }],
       );
     }),
+  );
+
+  it.effect(
+    "shells mirror a subagent's status on its child thread",
+    () => subagentChildShellMirrorsSubagentStatus,
   );
 
   it.effect(
@@ -7538,6 +7674,18 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           }
         }
       }
+
+      const shellIndexTrace = traceSqlStatements();
+      yield* projectionStore.listActiveShellIndex().pipe(Effect.withTracer(shellIndexTrace.tracer));
+      const indexQuery = shellIndexTrace.statements.find((statement) =>
+        statement.includes("AS may_be_live"),
+      );
+      assert.isDefined(indexQuery);
+      assert.isTrue(
+        (yield* planOf(indexQuery)).some((detail) =>
+          detail.includes("fork_live_subagent_children_idx"),
+        ),
+      );
 
       // Without the hint the planner walks every settled command, tool, and subagent item.
       const pendingQuery = statements.find((statement) =>

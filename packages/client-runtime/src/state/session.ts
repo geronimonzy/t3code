@@ -11,6 +11,7 @@ import {
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -201,7 +202,7 @@ function makeEnvironmentSessionAtoms<R, E>(
     ),
   );
 
-  const sessionStateAtom = Atom.family((environmentId: EnvironmentId) => {
+  const rawSessionStateAtom = Atom.family((environmentId: EnvironmentId) => {
     let consecutiveFailures = 0;
     let backoffConnection: RpcSession | null = null;
     return runtime
@@ -248,14 +249,36 @@ function makeEnvironmentSessionAtoms<R, E>(
               Effect.forkScoped,
             );
           }),
+          // Cache both definitive answers. A later network failure must retain a rejection
+          // just as it retains a grant, including when a consumer remounts.
+          Effect.matchCauseEffect({
+            onSuccess: (state) => Effect.succeed(Exit.succeed(state)),
+            onFailure: (cause) =>
+              isSessionRejection(cause)
+                ? Effect.succeed(Exit.failCause(cause))
+                : Effect.failCause(cause),
+          }),
         );
       })
       .pipe(
         Atom.swr({ staleTime: 30_000, revalidateOnMount: true }),
         Atom.setIdleTTL(5 * 60_000),
-        Atom.withLabel(`environment-session-state:${environmentId}`),
+        Atom.withLabel(`environment-session-state-raw:${environmentId}`),
       );
   });
+
+  const sessionStateAtom = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get) => {
+      const raw = get(rawSessionStateAtom(environmentId));
+      const answer = AsyncResult.isFailure(raw)
+        ? Option.getOrElse(raw.previousSuccess, () => raw)
+        : raw;
+      return AsyncResult.flatMap(answer, (exit) => {
+        const result = AsyncResult.fromExit(exit);
+        return raw.waiting ? AsyncResult.waiting(result) : result;
+      });
+    }).pipe(Atom.withLabel(`environment-session-state:${environmentId}`)),
+  );
 
   const sessionStateValueAtom = Atom.family((environmentId: EnvironmentId) =>
     Atom.make(

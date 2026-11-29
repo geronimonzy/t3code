@@ -359,6 +359,19 @@ describe("applyShellStreamEvents", () => {
     threadId: thread.id,
   });
 
+  it("refreshes a child and its parent atomically for single and batched delivery", () => {
+    const event = {
+      kind: "thread.updated",
+      location: "active",
+      sequence: 2,
+      thread: a,
+      parentShell: b,
+    } as const;
+    const seed = { ...v2ShellSnapshot, threads: [], snapshotSequence: 0 };
+    for (const events of [[event], [update(1, unchanged), event]]) {
+      expect(applyShellStreamEvents(seed, events).threads).toEqual(expect.arrayContaining([a, b]));
+    }
+  });
   it("matches sequential mixed deltas, including remove/reinsert order and stale events", () => {
     const otherProject = { ...v2Project, id: ProjectId.make("other-project") };
     const seed = {

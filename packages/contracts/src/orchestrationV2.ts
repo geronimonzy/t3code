@@ -960,6 +960,18 @@ export const OrchestrationV2ExecutionNode = Schema.Struct({
 });
 export type OrchestrationV2ExecutionNode = typeof OrchestrationV2ExecutionNode.Type;
 
+export const OrchestrationV2SubagentStatus = Schema.Literals([
+  "idle",
+  "pending",
+  "running",
+  "waiting",
+  "completed",
+  "failed",
+  "cancelled",
+  "interrupted",
+]);
+export type OrchestrationV2SubagentStatus = typeof OrchestrationV2SubagentStatus.Type;
+
 /** Append-only: phases discovered at runtime join when they start. */
 export const OrchestrationV2WorkflowPhase = Schema.Struct({
   index: NonNegativeInt,
@@ -1067,17 +1079,19 @@ export const OrchestrationV2Subagent = Schema.Struct({
   completionDelivery: Schema.optional(OrchestrationV2DelegatedCompletionTaskDelivery),
   // The run whose unfinished task was cancelled, committed with its Stop.
   cancelledRunId: Schema.optional(RunId),
-  status: Schema.Literals([
-    "idle",
-    "pending",
-    "running",
-    "waiting",
-    "completed",
-    "failed",
-    "cancelled",
-    "interrupted",
-  ]),
+  status: OrchestrationV2SubagentStatus,
   progress: Schema.optional(Schema.String),
+  /** Set when restart recovery ended a still-running native subagent; cleared when it runs again. */
+  endedBy: Schema.optional(Schema.Literal("restart")),
+  /** Its own git worktree when not the parent's checkout; null once that worktree is removed. */
+  worktree: Schema.optional(
+    Schema.NullOr(
+      Schema.Struct({
+        path: TrimmedNonEmptyString,
+        branch: Schema.NullOr(TrimmedNonEmptyString),
+      }),
+    ),
+  ),
   workflow: Schema.optional(OrchestrationV2SubagentWorkflow),
   result: Schema.NullOr(Schema.String),
   startedAt: Schema.NullOr(Schema.DateTimeUtc),
@@ -2463,6 +2477,12 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   ),
   blockedOnThreadWait: Schema.optional(Schema.Boolean),
   status: OrchestrationV2ShellThreadStatus,
+  /**
+   * Set only on a subagent's child thread: mirrors the status of the parent
+   * thread's subagent record, since the child itself has no runs. Omitted on
+   * other threads and by servers that predate it.
+   */
+  subagentStatus: Schema.optional(OrchestrationV2SubagentStatus),
   lastError: Schema.optional(Schema.NullOr(Schema.String)),
   lastErrorClass: Schema.optional(Schema.NullOr(OrchestrationV2ProviderFailureClass)),
   lastErrorCode: Schema.optional(Schema.NullOr(Schema.String)),
@@ -2532,12 +2552,17 @@ const LIVE_SHELL_STATUSES: ReadonlySet<OrchestrationV2ShellThreadStatus> = new S
 export function isLiveSubagentShell(
   thread: Pick<
     OrchestrationV2ThreadShell,
-    "activityRunStatus" | "status" | "pendingRuntimeRequest" | "pendingBackgroundTasks"
+    | "activityRunStatus"
+    | "status"
+    | "pendingRuntimeRequest"
+    | "pendingBackgroundTasks"
+    | "subagentStatus"
   >,
 ): boolean {
   return (
     (thread.activityRunStatus ?? null) !== null ||
     LIVE_SHELL_STATUSES.has(thread.status) ||
+    (thread.subagentStatus !== undefined && isOrchestrationV2WorkActive(thread.subagentStatus)) ||
     thread.pendingRuntimeRequest !== null ||
     (thread.pendingBackgroundTasks?.length ?? 0) > 0
   );
@@ -2641,12 +2666,14 @@ export const OrchestrationV2ShellStreamItem = Schema.Union([
   }),
   Schema.Struct({
     kind: Schema.Literal("thread.updated"),
+    parentShell: Schema.optionalKey(OrchestrationV2ThreadShell),
     sequence: NonNegativeInt,
     location: Schema.Literals(["active", "archive"]),
     thread: OrchestrationV2ThreadShell,
   }),
   Schema.Struct({
     kind: Schema.Literal("thread.removed"),
+    parentShell: Schema.optionalKey(OrchestrationV2ThreadShell),
     sequence: NonNegativeInt,
     location: Schema.Literals(["active", "archive"]),
     threadId: ThreadId,

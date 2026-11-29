@@ -135,23 +135,43 @@ describe("environment session state", () => {
   it.effect("denies a scope only once the host has answered without it", () =>
     Effect.gen(function* () {
       const harness = yield* makeHarness((requestNumber) => {
-        if (requestNumber === 1) return Promise.resolve(Response.json(SESSION));
-        if (requestNumber === 2) return unreachable();
+        if (requestNumber === 1 || requestNumber === 4) return unreachable();
+        if (requestNumber === 2) return Promise.resolve(Response.json(SESSION));
         return Promise.resolve(new Response(null, { status: 401 }));
       });
       expect(sessionDeniesScope(AsyncResult.initial(), "orchestration:read")).toBe(false);
 
-      const answered = yield* harness.nextSettled();
-      expect(sessionDeniesScope(answered, "orchestration:read")).toBe(false);
-      expect(sessionDeniesScope(answered, "orchestration:operate")).toBe(true);
-
-      yield* SubscriptionRef.set(harness.transport, Option.some(rpcSession()));
       const networkFailure = yield* harness.nextSettled();
       expect(networkFailure._tag).toBe("Failure");
       expect(sessionDeniesScope(networkFailure, "orchestration:operate")).toBe(false);
 
       yield* SubscriptionRef.set(harness.transport, Option.some(rpcSession()));
+      const answered = yield* harness.nextSettled();
+      expect(sessionDeniesScope(answered, "orchestration:read")).toBe(false);
+      expect(sessionDeniesScope(answered, "orchestration:operate")).toBe(true);
+
+      // A rejection is not a transient failure, so it replaces the last grant.
+      yield* SubscriptionRef.set(harness.transport, Option.some(rpcSession()));
       expect(sessionDeniesScope(yield* harness.nextSettled(), "orchestration:read")).toBe(true);
+
+      yield* SubscriptionRef.set(harness.transport, Option.some(rpcSession()));
+      const afterNetworkFailure = yield* harness.nextSettled();
+      expect(sessionDeniesScope(afterNetworkFailure, "orchestration:read")).toBe(true);
+      expect(Option.isNone(AsyncResult.value(afterNetworkFailure))).toBe(true);
     }),
+  );
+
+  it.effect.each([true, false])(
+    "retains authenticated=%s through a network failure",
+    (authenticated) =>
+      Effect.gen(function* () {
+        const session = { ...SESSION, authenticated };
+        const harness = yield* makeHarness((requestNumber) =>
+          requestNumber === 1 ? Promise.resolve(Response.json(session)) : unreachable(),
+        );
+        expect((yield* harness.nextSettled())._tag).toBe("Success");
+        yield* SubscriptionRef.set(harness.transport, Option.some(rpcSession()));
+        expect(yield* harness.nextSettled()).toMatchObject({ _tag: "Success", value: session });
+      }),
   );
 });

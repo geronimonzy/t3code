@@ -91,6 +91,31 @@ describe("subagent shell events", () => {
   });
 });
 
+describe("toShellApplicationEvent", () => {
+  it("refreshes a subagent's child thread, whose shell mirrors the subagent status", () => {
+    const subagentUpdate = (childThreadId: string | null) =>
+      ({
+        sequence: 9,
+        event: {
+          type: "subagent.updated",
+          threadId: "thread-parent",
+          payload: { childThreadId },
+        },
+      }) as unknown as ApplicationStoredEvent;
+
+    expect(toShellApplicationEvent(subagentUpdate("thread-child"))).toEqual({
+      sequence: 9,
+      event: { threadId: "thread-child" },
+      parentThreadId: "thread-parent",
+    });
+    // Subagents without a child thread still refresh the parent.
+    expect(toShellApplicationEvent(subagentUpdate(null))).toEqual({
+      sequence: 9,
+      event: { threadId: "thread-parent" },
+    });
+  });
+});
+
 it.effect("coalesces a slow shell subscriber by identity and location in sequence order", () =>
   Effect.gen(function* () {
     const input = yield* Queue.unbounded<

@@ -131,6 +131,9 @@ import Migration0117 from "./Migrations/117_WorkflowMailSender.ts";
 import Migration0118 from "./Migrations/118_WorkflowPools.ts";
 import Migration0119 from "./Migrations/119_WorkflowRunSubject.ts";
 import Migration0120 from "./Migrations/120_PeerLinkReachabilityErrors.ts";
+import createForkLiveSubagentIndex, {
+  missingForkLiveSubagentIndex,
+} from "./Migrations/ForkLiveSubagentChildren.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -328,7 +331,11 @@ export const hasPendingMigrations = Effect.fn("hasPendingMigrations")(function* 
     FROM effect_sql_migrations
   `;
   const row = rows[0];
-  return (row?.latestId ?? 0) < latestMigrationId || (row?.previewRows ?? 0) > 0;
+  return (
+    (row?.latestId ?? 0) < latestMigrationId ||
+    (row?.previewRows ?? 0) > 0 ||
+    (yield* missingForkLiveSubagentIndex)
+  );
 });
 
 const run = Migrator.make({});
@@ -389,7 +396,11 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
   }).pipe(
     Effect.ensuring(Option.isSome(progress) ? Ref.set(progress.value.current, null) : Effect.void),
   );
+  const installForkIndex =
+    hasPending && toMigrationInclusive === undefined && (yield* missingForkLiveSubagentIndex);
+  if (installForkIndex) yield* createForkLiveSubagentIndex;
   const migrations = executedMigrations.map(([id, name]) => `${id}_${name}`);
+  if (installForkIndex) migrations.push("ForkLiveSubagentChildren");
   yield* migrations.length === 0
     ? Effect.logDebug("Database schema is current")
     : Effect.log(DATABASE_MIGRATIONS_FINISHED_MESSAGE).pipe(Effect.annotateLogs({ migrations }));

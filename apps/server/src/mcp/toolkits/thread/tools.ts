@@ -255,8 +255,24 @@ const SubmitOutputTool = Tool.make("t3_submit_output", {
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+const ContextUsageTool = Tool.make("t3_context_usage", {
+  ...commandTool,
+  description:
+    "How full this thread's context window is: tokens used, the limit, and the percent. Cheap; call it before big reads or long tasks. In a Claude subagent this is the parent thread's window, not yours.",
+  parameters: Schema.Struct({ environmentId: OrchestratorMcpEnvironmentTarget }),
+  success: Schema.Struct({
+    usedTokens: Schema.NullOr(NonNegativeInt),
+    maxTokens: Schema.NullOr(NonNegativeInt),
+    percentUsed: Schema.NullOr(NonNegativeInt),
+    updatedAt: Schema.NullOr(Schema.String),
+    summary: Schema.String,
+  }),
+})
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false);
 
 export const ThreadToolkit = Toolkit.make(
+  ContextUsageTool,
   ScheduledTaskRunTool,
   ThreadSearchTool,
   ThreadConfigureTool,

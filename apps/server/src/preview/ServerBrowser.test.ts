@@ -407,6 +407,7 @@ let pageSetupFailure: Error | null = null;
 let initialNavigation: (() => Promise<void>) | null = null;
 let initialAuthChallenge: typeof basicChallenge | null = null;
 let desktopRendersNext = false;
+let desktopAvailable = true;
 let desktopPageUrl = "about:blank";
 let desktopConnectionGate: PromiseWithResolvers<void> | null = null;
 let desktopConnectionStarted: PromiseWithResolvers<void> | null = null;
@@ -470,7 +471,10 @@ const dependencies = Layer.mergeAll(
     installed: Effect.die("mock Chromium does not need an executable"),
   }),
   Layer.succeed(DesktopChannel.DesktopBrowserChannel, {
-    available: true,
+    get available() {
+      return desktopAvailable;
+    },
+    connectionIdentity: null,
     awaitAttached: (key, timeout) =>
       !desktopAttachesLate || desktopRenders(key.tabId)
         ? Effect.sync(() => desktopRenders(key.tabId))
@@ -541,6 +545,10 @@ const dependencies = Layer.mergeAll(
       ),
     pointer: () => Effect.void,
     turn: (threadId, active) => Effect.sync(() => desktopTurns.emit("turn", threadId, active)),
+    acceptsSocket: false,
+    challenge: () => undefined,
+    acceptProof: () => undefined,
+    serveSocket: () => Effect.void,
   }),
   PreviewAgentActivity.layer,
 ).pipe(
@@ -618,6 +626,7 @@ beforeEach(() => {
   desktopRendersNext = false;
   desktopAttachesLate = false;
   desktopAttachWaiting = Promise.withResolvers<void>();
+  desktopAvailable = true;
   desktopPageUrl = "about:blank";
   desktopConnectionGate = null;
   desktopConnectionStarted = null;
@@ -1003,6 +1012,77 @@ it.effect("a server started without the desktop browser channel marks its tabs h
       ),
     ),
   ),
+);
+
+it.effect("a lost service bridge reopens its native tab headless", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { broker } = yield* ready;
+      const manager = yield* Manager.PreviewManager;
+      const threadId = scope.thread.threadId;
+      const loaded = yield* manager.subscribeEvents;
+      desktopPageUrl = "https://example.com/bridge";
+      desktopRendersNext = true;
+      const opened = yield* broker.invoke<PreviewAutomationStatus>({
+        scope,
+        operation: "open",
+        input: { url: "https://example.com/bridge", reuseExistingTab: false, open: false },
+      });
+      const tabId = PreviewTabId.make(opened.tabId!);
+      yield* Effect.promise(() => desktopDetachReady.promise);
+      const events = yield* manager.subscribeEvents;
+      let navigation = yield* PubSub.take(loaded);
+      while (navigation.type !== "navigated" || navigation.snapshot.navStatus._tag !== "Success")
+        navigation = yield* PubSub.take(loaded);
+      desktopAvailable = false;
+      desktopConnections[0]!.context.page.emit("close");
+      desktopTabs.delete(tabId);
+      desktopDetaches.emit("detach", { threadId, tabId, connectionLost: true });
+      let event = yield* PubSub.take(events);
+      while (event.type !== "resized" || event.snapshot.tabId !== tabId || !event.snapshot.headless)
+        event = yield* PubSub.take(events);
+      expect(event.snapshot.headless).toBe(true);
+      let reopened = yield* PubSub.take(events);
+      while (reopened.type !== "navigated" || reopened.snapshot.navStatus._tag !== "Success")
+        reopened = yield* PubSub.take(events);
+      expect(contexts.at(-1)!.page.goto).toHaveBeenCalledWith(desktopPageUrl, expect.anything());
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("a lost service bridge marks both tabs headless while the first launch waits", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { broker } = yield* ready;
+      const manager = yield* Manager.PreviewManager;
+      const threadId = scope.thread.threadId;
+      const ids = new Set<string>();
+      for (const suffix of ["first", "second"]) {
+        desktopRendersNext = true;
+        const opened = yield* broker.invoke<PreviewAutomationStatus>({
+          scope,
+          operation: "open",
+          input: { url: "https://example.com/" + suffix, reuseExistingTab: false, show: false },
+        });
+        ids.add(opened.tabId!);
+      }
+      const events = yield* manager.subscribeEvents;
+      const gate = (contextGate = Promise.withResolvers<void>());
+      try {
+        desktopAvailable = false;
+        for (const tabId of ids) {
+          desktopTabs.delete(tabId);
+          desktopDetaches.emit("detach", { threadId, tabId, connectionLost: true });
+        }
+        while (ids.size) {
+          const event = yield* PubSub.take(events);
+          if (event.type === "resized" && event.snapshot.headless) ids.delete(event.tabId);
+        }
+      } finally {
+        gate.resolve();
+      }
+    }),
+  ).pipe(Effect.provide(layer)),
 );
 
 it.effect("an agent's tab the reloaded desktop dropped goes back to the desktop", () =>

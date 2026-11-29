@@ -383,7 +383,8 @@ function isTerminalPasteShortcut(
     return event.shiftKey && !event.ctrlKey && !event.metaKey;
   }
   if (!keys.has("v")) return false;
-  return isMacPlatform(platform) ? event.metaKey : event.ctrlKey && event.shiftKey;
+  // Plain Ctrl+V pastes too (fork choice): the shell's literal-next ^V is given up for it.
+  return isMacPlatform(platform) ? event.metaKey : event.ctrlKey && !event.metaKey && !event.altKey;
 }
 
 // X11/Wayland expects middle-click paste; macOS and Windows use it for autoscroll.

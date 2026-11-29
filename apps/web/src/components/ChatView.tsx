@@ -322,6 +322,7 @@ import { useCitedHistory } from "./chat/citationProcedure";
 import type { MessagesTimelineHistoryControls } from "./chat/MessagesTimeline";
 import { ThreadTimeline } from "./chat/ThreadTimeline";
 import { NativeChildWorkDialog } from "./chat/NativeChildWorkDialog";
+import type { WorkEntryRevealRequest } from "./chat/useWorkEntryReveal";
 import { ProviderSubagentBar } from "./chat/ProviderSubagentBar";
 import { getTriggerDisplayModelName } from "./chat/providerIconUtils";
 import { resolveScrollToEndClearance } from "./composerFooterLayout";
@@ -329,6 +330,7 @@ import { ChatHeader } from "./chat/ChatHeader";
 import { useSideChat } from "./chat/useSideChat";
 import { sideThreadComposer, sideThreadKindOf } from "@t3tools/client-runtime/side-thread";
 import { useOpenSurfaceInMainView } from "../hooks/useOpenSurfaceInMainView";
+import { useIsCompactEmbed } from "../embedMode";
 import { useRemoteOpenState } from "~/remoteOpen";
 import { shouldShowOpenInPicker } from "./chat/OpenInPicker.logic";
 import { useOpenFavoriteEditorShortcut } from "./chat/OpenInPickerShortcut";
@@ -341,6 +343,10 @@ import {
 } from "./chat/PanelLayoutControls";
 import type { ExpandedImagePreview } from "./chat/ExpandedImagePreview";
 import { ThreadDetailsPanel } from "./chat/ThreadDetailsPanel";
+import { PLAN_CARD_OPEN_KEY, PlanTodoCard } from "./chat/PlanTodoCard";
+import { todoRefreshPrompt } from "./chat/todoFile.logic";
+import { ComposerSubagentStrip, useComposerSubagentStrip } from "./chat/ComposerSubagentStrip";
+import { useMascotsPreference } from "../mascot/mascotPreferences";
 import { NoActiveThreadState } from "./NoActiveThreadState";
 import {
   offersWorkspaceModes,
@@ -1190,7 +1196,10 @@ export default function ChatView(props: ChatViewProps) {
   );
   const canReuseTerminal = activeThreadKnownSessionsRaw !== null;
   const previewPanelOpen = activeRightPanelKind === "preview" && browserAvailable;
-  const rightPanelOpen = rightPanelState.isOpen;
+  const compactEmbed = useIsCompactEmbed();
+  // Compact embed shows no side panels; treating them as closed also keeps a
+  // persisted maximized panel from collapsing the chat column.
+  const rightPanelOpen = rightPanelState.isOpen && !compactEmbed;
   const { active: panelAnimationsActive, durationMs: panelAnimationDurationMs } =
     usePanelAnimationSettings();
   const rightPanelPresenceValue = {
@@ -1875,6 +1884,11 @@ export default function ChatView(props: ChatViewProps) {
     resumeCompactionPermanentlyDismissed,
     setResumeCompactionPermanentlyDismissed,
   ]);
+  const [planCardOpen, setPlanCardOpen] = useLocalStorage(
+    PLAN_CARD_OPEN_KEY,
+    false,
+    Schema.Boolean,
+  );
   const [dismissedFallbackWindow, setDismissedFallbackWindow] = useLocalStorage(
     `t3code:fallback-notice-dismissed:${environmentId}`,
     null,
@@ -2603,6 +2617,10 @@ export default function ChatView(props: ChatViewProps) {
     onDiffPanelOpen,
   });
   const pullRequestSurfaceAvailable = supportsPullRequests && pullRequestPanelTarget !== null;
+  // The plan card's steps jump to the tool call they came from.
+  const [toolCallReveal, setToolCallReveal] = useState<WorkEntryRevealRequest | null>(null);
+  const revealToolCall = (entryId: string) =>
+    setToolCallReveal((previous) => ({ entryId, key: (previous?.key ?? 0) + 1 }));
   const {
     acknowledgeActiveThreadWoke,
     activeBranchMismatchKey,
@@ -2798,6 +2816,23 @@ export default function ChatView(props: ChatViewProps) {
       : null,
     messages,
   );
+  const [subagentMascots] = useMascotsPreference();
+  const { strip: subagentStrip, dismiss: dismissSubagentChip } = useComposerSubagentStrip(
+    serverProjection,
+    `${environmentId}:${activeThreadId}`,
+  );
+  // Its own row under the banner stack: live progress must never hide behind a notice.
+  const subagentStripContent =
+    subagentStrip === null ? null : (
+      <ComposerSubagentStrip
+        environmentId={environmentId}
+        strip={subagentStrip}
+        panel={!compactEmbed}
+        mascots={subagentMascots}
+        onOpenThread={(id, intent) => onOpenRelatedThreadStable(id, environmentId, intent)}
+        onDismiss={dismissSubagentChip}
+      />
+    );
   const composerBannerItems = (() => {
     const fallbackSelection = draftFallback?.selection;
     const defaultSelection =
@@ -3542,6 +3577,8 @@ export default function ChatView(props: ChatViewProps) {
     onToggleTerminal: toggleTerminalVisibilityStable,
     onToggleThreadPanel: toggleThreadPanelStable,
     onToggleRightPanel: toggleRightPanelStable,
+    planCardOpen,
+    onTogglePlanCard: compactEmbed ? undefined : () => setPlanCardOpen((open) => !open),
   } satisfies PanelLayoutControlsProps;
   const rightPanelMaximizeShortcutLabel = shortcutLabelForCommand(
     keybindings,
@@ -3600,7 +3637,7 @@ export default function ChatView(props: ChatViewProps) {
         inert={rightPanelMaximized}
         onMouseUp={preventMiddleClickPasteOutsideEditable}
       >
-        {embedded ? null : (
+        {embedded || compactEmbed ? null : (
           <header
             ref={threadPanelPopoverAnchorRef}
             data-chat-header
@@ -3701,6 +3738,7 @@ export default function ChatView(props: ChatViewProps) {
                   syncing={threadSyncPhase !== null}
                   detailLoading={threadDetailLoading}
                   citationRequest={citationRequest}
+                  toolCallReveal={toolCallReveal}
                   citationHistory={citationHistory}
                   onCiteAssistantText={citeAssistantTextStable}
                   onReplyToResponse={replyToResponseStable}
@@ -3952,6 +3990,7 @@ export default function ChatView(props: ChatViewProps) {
                                     ? EMPTY_COMPOSER_BANNER_ITEMS
                                     : composerBannerItems
                                 }
+                                subagentStrip={isDraftHeroState ? null : subagentStripContent}
                                 resumeCompactionTokens={resumeCompactionTokens}
                                 keepFullHistory={keepFullHistory}
                                 onToggleKeepFullHistory={toggleKeepFullHistoryStable}
@@ -4242,6 +4281,23 @@ export default function ChatView(props: ChatViewProps) {
                   }}
                   taskList={findLatestTaskList(serverProjection)}
                 />
+
+                {planCardOpen && !compactEmbed ? (
+                  <PlanTodoCard
+                    environmentId={activeThread.environmentId}
+                    workspaceRoot={activeProject?.workspaceRoot ?? null}
+                    turnItems={serverVisibleTurnItems ?? []}
+                    threadBusy={isWorking}
+                    onRefreshTodo={() => {
+                      if (activeProject)
+                        void sendStandaloneCommand(
+                          todoRefreshPrompt(activeProject.workspaceRoot),
+                          "Failed to refresh the todo list.",
+                        );
+                    }}
+                    onRevealItem={revealToolCall}
+                  />
+                ) : null}
 
                 <PullRequestThreadDialogHost
                   threadKey={activeThreadKey}

@@ -86,6 +86,17 @@ describe("browser target resolver", () => {
     }
   });
 
+  it("only bypasses the remote preview tunnel for the connected native host", async () => {
+    const { tunnelsEnvironmentLoopback } = await import("./browserTargetResolver");
+    env.isElectron = true;
+    try {
+      expect(tunnelsEnvironmentLoopback(undefined, true)).toBe(false);
+      expect(tunnelsEnvironmentLoopback(undefined, false)).toBe(true);
+    } finally {
+      env.isElectron = false;
+    }
+  });
+
   it("classifies exact private IPv4 and IPv6 boundaries", async () => {
     const privateHosts = [
       "0.0.0.0",

@@ -756,6 +756,8 @@ function PreviewSidebar(props: { layout: SidebarRowLayout }) {
               <SidebarThreadRow
                 key={sample.thread.id}
                 preview
+                subagentRows={[]}
+                subagentMascots={false}
                 thread={sample.thread}
                 variant="card"
                 layout={layout}

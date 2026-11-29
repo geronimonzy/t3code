@@ -8,6 +8,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { AsyncResult, Atom } from "effect/reactivity";
 
+import { nativeBrowserEnvironmentIdAtom } from "~/state/primaryEnvironment";
 import { previewBridge } from "~/components/preview/previewBridge";
 import { environmentCatalog } from "~/connection/catalog";
 
@@ -86,6 +87,7 @@ const previewWebviewConfigAtom = Atom.family((key: string) => {
       profileId,
       tunnelsEnvironmentLoopback(
         get(environmentCatalog.catalogValueAtom).entries.get(environmentId)?.target,
+        environmentId === get(nativeBrowserEnvironmentIdAtom),
       ),
     ),
   ).pipe(

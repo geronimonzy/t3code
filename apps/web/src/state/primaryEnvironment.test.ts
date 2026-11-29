@@ -8,7 +8,7 @@ import { EnvironmentId } from "@t3tools/contracts";
 import { Atom, AtomRegistry } from "effect/reactivity";
 import { describe, expect, it } from "vite-plus/test";
 
-import { createLocalEnvironmentIdAtom } from "./primaryEnvironment";
+import { createLocalEnvironmentIdAtom, nativeBrowserEnvironment } from "./primaryEnvironment";
 
 const PRIMARY = EnvironmentId.make("primary");
 const SERVICE = EnvironmentId.make("service");
@@ -68,4 +68,11 @@ it("recognizes the desktop host service and direct browser loopback, excluding r
   ]) {
     expect(isClientHostEnvironment(REMOTE, "service", target, true)).toBe(false);
   }
+});
+
+it("enables service tabs only while the bridge is connected and preserves primary tabs", () => {
+  expect(nativeBrowserEnvironment(null, SERVICE, false)).toBeNull();
+  expect(nativeBrowserEnvironment(null, SERVICE, true)).toBe(SERVICE);
+  expect(nativeBrowserEnvironment(null, null, true)).toBeNull();
+  expect(nativeBrowserEnvironment(PRIMARY, PRIMARY, false)).toBe(PRIMARY);
 });

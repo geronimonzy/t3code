@@ -41,7 +41,27 @@ export const localEnvironmentIdAtom = createLocalEnvironmentIdAtom({
   catalogValueAtom: environmentCatalog.catalogValueAtom,
 });
 
+const serviceBrowserConnectedAtom = Atom.make(false).pipe(Atom.keepAlive);
+export function nativeBrowserEnvironment(
+  primary: EnvironmentId | null,
+  local: EnvironmentId | null,
+  connected: boolean,
+) {
+  return primary ?? (connected ? local : null);
+}
+export const nativeBrowserEnvironmentIdAtom = Atom.make((get) =>
+  nativeBrowserEnvironment(
+    get(primaryEnvironmentIdAtom),
+    get(localEnvironmentIdAtom),
+    get(serviceBrowserConnectedAtom),
+  ),
+);
 export function startHostEnvironmentLookup(): void {
+  const bridge = window.desktopBridge;
+  bridge?.onServiceBrowserConnected?.((value) =>
+    appAtomRegistry.set(serviceBrowserConnectedAtom, value),
+  );
+  appAtomRegistry.set(serviceBrowserConnectedAtom, bridge?.getServiceBrowserConnected?.() ?? false);
   void window.desktopBridge
     ?.getHostEnvironmentId?.()
     .then((environmentId) => appAtomRegistry.set(hostEnvironmentIdAtom, environmentId))

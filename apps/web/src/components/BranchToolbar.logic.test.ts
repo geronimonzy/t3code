@@ -8,6 +8,7 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 import { dedupeRemoteBranchesWithLocalMatches } from "@t3tools/shared/git";
 import {
+  ownedWorktreePaths,
   deriveLocalBranchNameFromRemoteRef,
   isWorktreeChangeBlocked,
   resolveBranchSelectionTarget,
@@ -38,6 +39,21 @@ describe("toBranchActionErrorMessage", () => {
       "Commit, stash, or discard them, then switch again.",
     );
     expect(toBranchActionErrorMessage(new Error("boom"))).toBe("boom");
+  });
+});
+
+describe("ownedWorktreePaths", () => {
+  it("collects worktrees that a live thread in the environment works in", () => {
+    const owned = ownedWorktreePaths(
+      [
+        { environmentId: "local", worktreePath: "/repo-a", archivedAt: null },
+        { environmentId: "local", worktreePath: "/repo-b", archivedAt: "2026-10-01T00:00:00Z" },
+        { environmentId: "remote", worktreePath: "/repo-c", archivedAt: null },
+        { environmentId: "local", worktreePath: null, archivedAt: null },
+      ],
+      "local",
+    );
+    expect([...owned]).toEqual(["/repo-a"]);
   });
 });
 

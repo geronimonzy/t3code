@@ -98,6 +98,11 @@ import {
 import { type ThreadFindMatch } from "./threadFind";
 import { useThreadFindNavigation } from "./useThreadFindNavigation";
 import { TooltipProvider, TooltipScrollDismissArea } from "../ui/tooltip";
+import {
+  createWorkEntryRevealStore,
+  useWorkEntryReveal,
+  type WorkEntryRevealRequest,
+} from "./useWorkEntryReveal";
 import { WorktreeSetupCard } from "./WorktreeSetupCard";
 import { useOpenPrLink } from "~/lib/openPullRequestLink";
 import { useMediaQuery } from "~/hooks/useMediaQuery";
@@ -240,6 +245,8 @@ interface MessagesTimelineProps {
   onRespondToApproval?: TimelineRowSharedState["onRespondToApproval"];
   citationRequest?: AssistantCitationRequest | null;
   citationHistory?: CitedHistory;
+  /** Scrolls to a tool call row and expands it, such as the one that started a monitor. */
+  toolCallReveal?: WorkEntryRevealRequest | null;
   onCiteAssistantText?: (
     citation: AssistantCitation,
     sourceAnchor: AssistantCitationSourceAnchor,
@@ -369,6 +376,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   onRespondToApproval,
   citationRequest = null,
   citationHistory = CITED_HISTORY_LOADING,
+  toolCallReveal = null,
   onCiteAssistantText,
   onReplyToResponse,
   isWorking,
@@ -503,6 +511,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   }
   const citationThreadRef = parseScopedThreadKey(routeThreadKey);
   const openPullRequest = useOpenPrLink(citationThreadRef ?? undefined);
+  const [workEntryReveals] = useState(createWorkEntryRevealStore);
   const [minimapStripMap] = useState(() => new Map<string, HTMLSpanElement>());
   const normalizedFindQuery = findQuery.trim();
   const findActive = findExpanded;
@@ -873,6 +882,34 @@ const ConversationTimeline = memo(function ConversationTimeline({
     viewport: timelineViewportElement,
     onManualNavigation: navigateTimeline,
   });
+  useWorkEntryReveal({
+    request: toolCallReveal,
+    entries: timelineEntries,
+    rows,
+    foldRunIds: () =>
+      timelineTurnFoldRunIdsByEntryId({
+        timelineEntries,
+        latestRun,
+        runningRunId,
+        isWorking,
+        runlessWorkActive,
+      }),
+    listRef,
+    store: workEntryReveals,
+    workGroupState: workGroupViewState,
+    animated: !prefersReducedMotion,
+    onExpandRun: (runId) =>
+      setExpandedRunIds((current) => (current.has(runId) ? current : new Set(current).add(runId))),
+    onExpandAttempt: (attemptId) =>
+      setExpandedAttemptIds((current) =>
+        current.has(attemptId) ? current : new Set(current).add(attemptId),
+      ),
+    onExpandGroup: (groupId) =>
+      setExpandedWorkGroupIds((current) =>
+        current.has(groupId) ? current : new Set(current).add(groupId),
+      ),
+    onManualNavigation: navigateTimeline,
+  });
   const [findListReady, setFindListReady] = useState(false);
   const handleListLoad = () => {
     onCitationListLoad();
@@ -1191,6 +1228,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     onWorktreeSetupWorkLocally: onWorktreeSetupWorkLocally ?? null,
     onOpenWorktreeSetupTerminal: onOpenWorktreeSetupTerminal ?? null,
     workGroupViewState,
+    workEntryReveals,
   };
   const compactionAwaitingRow =
     isCompacting &&
@@ -1416,12 +1454,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
         onPauseCapture={(event) => onAudioPlaybackChange(item.id, event)}
         onEndedCapture={(event) => onAudioPlaybackChange(item.id, event)}
       >
-        <div
-          ref={observeLaneWidth}
-          // An HTML preview can run wider than this lane, which stays the chat column's width.
-          className={cn("chat-content-lane", item.kind !== "html-render" && "overflow-x-clip")}
-          data-timeline-root="true"
-        >
+        {/* The row frame, not the lane, clips sideways so a wide table can grow past the lane. */}
+        <div ref={observeLaneWidth} className="chat-content-lane" data-timeline-root="true">
           <AudioPreviewUnmountContext value={onAudioUnmount}>
             <TimelineRowContent row={item} />
           </AudioPreviewUnmountContext>
@@ -1819,7 +1853,6 @@ function ContextCompactionTimelineRow({
         label
       )}
       {row.failure ? (
-        // oxlint-disable-next-line t3code/no-untranslated-copy -- separator before server-authored failure text
         <span className="min-w-0 truncate opacity-80">&middot; {row.failure}</span>
       ) : null}
     </span>

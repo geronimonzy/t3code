@@ -392,6 +392,12 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("wide full width inline page render chart dashboard artifact centered")],
   },
   {
+    id: "action-terminal-location",
+    title: "Action terminals",
+    to: "/settings/appearance",
+    searchTerms: ["project actions scripts run terminal drawer bottom right panel side tab"],
+  },
+  {
     id: "thread-details-items",
     title: msg("Thread details"),
     to: "/settings/appearance",
@@ -482,6 +488,24 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "composer-context",
     title: msg("Composer context"),
     to: "/settings/appearance",
+  },
+  {
+    id: "subagent-mascots",
+    title: "Agent mascots",
+    to: "/settings/appearance",
+    searchTerms: ["claude pixel subagents strip composer sidebar fun"],
+  },
+  {
+    id: "mascot-animations",
+    title: "Claude mascot",
+    to: "/settings/appearance",
+    searchTerms: ["idle input working done animation pixel claude theme preset samurai"],
+  },
+  {
+    id: "codex-mascot-animations",
+    title: "Codex mascot",
+    to: "/settings/appearance",
+    searchTerms: ["idle input working done animation pixel codex openai theme preset ninja"],
   },
   {
     id: "project-grouping",

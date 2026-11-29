@@ -64,8 +64,11 @@ const reachesEnvironmentLoopback = (target: ConnectionTarget): boolean =>
   (target._tag === "PrimaryConnectionTarget" || isDesktopLocalConnectionTarget(target));
 
 /** Desktop carries every other environment's loopback traffic through the preview tunnel. */
-export const tunnelsEnvironmentLoopback = (target: ConnectionTarget | undefined): boolean =>
-  isElectron && !(target !== undefined && reachesEnvironmentLoopback(target));
+export const tunnelsEnvironmentLoopback = (
+  target: ConnectionTarget | undefined,
+  nativeHost = false,
+): boolean =>
+  isElectron && !nativeHost && !(target !== undefined && reachesEnvironmentLoopback(target));
 
 const resolveLoopbackUrlOrThrow = (
   environmentId: EnvironmentId,

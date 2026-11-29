@@ -206,11 +206,14 @@ export function BranchPickerRefItem({
   index,
   value,
   disabled,
+  ownedWorktreePaths,
   onClick,
   onContextMenu,
 }: {
   branch: VcsRef;
   projectCwd: string | null;
+  /** Worktrees a thread works in; others are badged as having no thread. */
+  ownedWorktreePaths?: ReadonlySet<string> | undefined;
   index: number;
   value?: string;
   disabled?: boolean;
@@ -224,7 +227,9 @@ export function BranchPickerRefItem({
   const badge = refName.current
     ? gt("current", { $context: "git ref badge, the checked-out branch" })
     : hasSecondaryWorktree
-      ? gt("worktree", { $context: "git ref badge, checked out in another worktree" })
+      ? ownedWorktreePaths && !ownedWorktreePaths.has(refName.worktreePath!)
+        ? "no thread"
+        : gt("worktree", { $context: "git ref badge, checked out in another worktree" })
       : refName.isRemote
         ? gt("remote", { $context: "git ref badge, a remote branch" })
         : refName.isDefault

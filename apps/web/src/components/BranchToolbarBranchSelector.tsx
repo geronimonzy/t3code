@@ -35,7 +35,12 @@ import { readLocalApi } from "../localApi";
 import { useOpenPrLink } from "../lib/openPullRequestLink";
 import { usePaginatedBranches } from "../state/queries";
 import { useProjectClone } from "../state/projectClones";
-import { readThreadShell, useProject, useQuietThreadShell } from "../state/entities";
+import {
+  readThreadShell,
+  useProject,
+  useQuietThreadShell,
+  useQuietThreadShells,
+} from "../state/entities";
 import { useEnvironmentQuery } from "../state/query";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
 import { threadEnvironment } from "../state/threads";
@@ -51,6 +56,7 @@ import { changeRequestTermKind } from "./pullRequest/changeRequestTerm";
 import { useComposerMenuProps } from "./chat/composerEventScope";
 import {
   type BranchHold,
+  ownedWorktreePaths,
   deriveLocalBranchNameFromRemoteRef,
   isBranchHoldCurrent,
   isWorktreeChangeBlocked,
@@ -179,6 +185,8 @@ export function BranchToolbarBranchSelector({
       ? serverThread.worktreePath
       : (draftThread?.worktreePath ?? null);
   const activeProjectCwd = activeProject?.workspaceRoot ?? null;
+  const threadShells = useQuietThreadShells();
+  const ownedWorktrees = ownedWorktreePaths(threadShells, environmentId);
   const branchCwd = activeWorktreePath ?? activeProjectCwd;
   const hasServerThread = serverThread !== null;
   const canUpdateThreadBranch = !hasServerThread || canOperateThread;
@@ -840,6 +848,7 @@ export function BranchToolbarBranchSelector({
       <BranchPickerRefItem
         branch={refName}
         projectCwd={activeProjectCwd}
+        ownedWorktreePaths={ownedWorktrees}
         index={index}
         value={itemValue}
         disabled={

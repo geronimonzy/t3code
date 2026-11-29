@@ -107,6 +107,8 @@ import {
   withoutRemovedCheckout,
   useSidebarRowSubscriptionLease,
   setFileDragActive,
+  sidebarThreadMascotState,
+  type SidebarSubagentRow,
 } from "../Sidebar.logic";
 import { resolveLocalCheckoutBranchMismatch } from "../BranchToolbar.logic";
 import {
@@ -155,6 +157,9 @@ import { useThreadHasUnsentDraft } from "../../composerDraftStore";
 import { ThreadDetailsIssueRows } from "../chat/ThreadDetailsIssueRows";
 import { IssueGlyph, issueStatePresentation } from "../issue/issuePresentation";
 import { useThreadIntentPrefetch } from "./useThreadIntentPrefetch";
+import { SidebarSubagentRows } from "../SidebarSubagentRows";
+import { Mascot } from "../../mascot/Mascot";
+import { mascotCharacterForDriver } from "../../mascot/mascotAnimations";
 
 // The fields thread rows show. Provider status pushes refresh `checkedAt`,
 // status and auth on every provider; leaving those out keeps each
@@ -602,6 +607,10 @@ function TopStatusIcon(props: { icon: keyof typeof TOP_STATUS_ICONS; className: 
 
 type SidebarThreadRowProps = {
   thread: SidebarThreadSummary;
+  /** Live subagents nested under this row. */
+  subagentRows: ReadonlyArray<SidebarSubagentRow>;
+  /** Pixel mascots for this row's status and its subagents. */
+  subagentMascots: boolean;
   // "folder" is a one-line row inside a boring sidebar project folder;
   // "folder-multiline" adds the card's top and bottom line items under it.
   variant: "card" | "slim" | "folder" | "folder-multiline";
@@ -916,6 +925,10 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         }
       : runStatus;
   const isWokeStatus = topStatus?.icon === "woke";
+  const threadMascotState =
+    topStatus?.icon === "connection"
+      ? null
+      : sidebarThreadMascotState(status, topStatus?.icon ?? null);
 
   const branchMismatch = resolveLocalCheckoutBranchMismatch({
     effectiveEnvMode: thread.worktreePath === null ? "local" : "worktree",
@@ -927,6 +940,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
 
   const modelInstanceId = thread.runtime?.providerInstanceId ?? thread.modelSelection.instanceId;
   const providerEntry = props.providerEntryByInstanceId.get(modelInstanceId) ?? null;
+  const mascotCharacterFor = (instanceId: string) =>
+    mascotCharacterForDriver(props.providerEntryByInstanceId.get(instanceId)?.driverKind);
   const showInstanceBadge =
     providerEntry !== null &&
     shouldShowInstanceBadge(providerEntry, props.providerEntryByInstanceId.values());
@@ -1446,6 +1461,17 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       </SharedTooltipTrigger>
     ) : null;
   // The status takes the time's place, wherever the layout puts the time.
+  const statusIcon =
+    props.subagentMascots && threadMascotState !== null ? (
+      <Mascot
+        state={threadMascotState}
+        character={mascotCharacterForDriver(providerEntry?.driverKind)}
+        className="h-4"
+      />
+    ) : topStatus ? (
+      <TopStatusIcon icon={topStatus.icon} className={variant === "card" ? "size-4" : "size-3"} />
+    ) : null;
+
   const statusNode = pendingSync ? (
     <PendingSyncLabel />
   ) : topStatus ? (
@@ -1474,7 +1500,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       />
     ) : (
       <span className={cn("inline-flex items-center gap-1 font-medium", topStatus.className)}>
-        <TopStatusIcon icon={topStatus.icon} className="size-4" />
+        {statusIcon}
         {/* Not a live region: a collapsed sidebar is inert, so
             BackgroundThreadAnnouncer and the open thread's
             timeline speak status changes instead. */}
@@ -1801,7 +1827,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                         topStatus.className,
                       )}
                     >
-                      <TopStatusIcon icon={topStatus.icon} className="size-3" />
+                      {statusIcon}
                       {topStatus.label}
                     </span>
                   ) : (
@@ -1885,6 +1911,14 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           </div>
           {multiline ? metaLine : null}
         </ThreadHoverCardTrigger>
+        <SidebarSubagentRows
+          parentRef={threadRef}
+          isRouteThread={props.isRouteThread}
+          rows={props.subagentRows}
+          mascots={props.subagentMascots}
+          mascotCharacterFor={mascotCharacterFor}
+          onActivate={onThreadActivate}
+        />
       </li>
     );
   }
@@ -2064,6 +2098,14 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           {metaLine}
         </div>
       </ThreadHoverCardTrigger>
+      <SidebarSubagentRows
+        parentRef={threadRef}
+        isRouteThread={props.isRouteThread}
+        rows={props.subagentRows}
+        mascots={props.subagentMascots}
+        mascotCharacterFor={mascotCharacterFor}
+        onActivate={onThreadActivate}
+      />
     </li>
   );
 });

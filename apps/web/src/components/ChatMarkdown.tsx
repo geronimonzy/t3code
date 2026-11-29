@@ -1,3 +1,4 @@
+import { canCopyInlineCode } from "../markdown/inlineCodeCopy";
 import { m } from "../i18n/messages";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg, T, useGT, useMessages } from "gt-react";
@@ -189,7 +190,8 @@ import { useOpenChangeRequestLink } from "~/lib/openPullRequestLink";
 import { textDirection } from "~/textDirection";
 import { useOpenLink } from "../browser/useOpenLink";
 import { loopbackWebPort, useOpenInSystemBrowser } from "../browser/useOpenInSystemBrowser";
-import { writeTextToClipboard } from "../hooks/useCopyToClipboard";
+import { type ClipboardTarget, writeTextToClipboard } from "../hooks/useCopyToClipboard";
+import { showAnchoredCopyErrorToast, showAnchoredCopySuccessToast } from "./ui/anchoredCopyToast";
 import { isPreviewAvailableFor } from "../browser/previewRuntime";
 import {
   isBrowserPreviewFile,
@@ -1196,6 +1198,34 @@ function markdownHeadingRenderer(level: 1 | 2 | 3 | 4 | 5 | 6) {
       />
     );
   };
+}
+
+const INLINE_CODE_CLIPBOARD: ClipboardTarget = {
+  target: "inline code",
+  unavailableMessage: "Clipboard API is unavailable while copying inline code.",
+  failureMessage: "Failed to copy inline code to the clipboard.",
+};
+
+function handleInlineCodeClick(event: React.MouseEvent<HTMLElement>) {
+  if (!(event.target instanceof Element)) return;
+  const code = event.target.closest<HTMLElement>("code");
+  if (
+    !code ||
+    !canCopyInlineCode(
+      code.hasAttribute("data-inline-code"),
+      Boolean(code.closest("a,button,[data-slot=context-chip-label]")),
+      window.getSelection()?.isCollapsed === false,
+    ) ||
+    code.closest(".chat-markdown") !== event.currentTarget
+  )
+    return;
+  const anchor = { current: code };
+  void writeTextToClipboard(code.textContent ?? "", INLINE_CODE_CLIPBOARD).then(
+    (copied) => {
+      if (copied) showAnchoredCopySuccessToast(anchor);
+    },
+    (error: Error) => showAnchoredCopyErrorToast(anchor, error),
+  );
 }
 
 const CHAT_MARKDOWN_COMPONENTS = {
@@ -2244,6 +2274,7 @@ function ChatMarkdown({
         componentState.isStreaming && (!remounted || text !== textAtMount) ? "" : undefined
       }
       onCopy={handleCopy}
+      onClick={handleInlineCodeClick}
     >
       <ChatMarkdownRendererContext value={componentState}>
         {blocks.map((source, index) => (

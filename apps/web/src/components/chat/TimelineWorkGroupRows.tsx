@@ -13,7 +13,7 @@ import { observeResize } from "~/lib/observeResize";
 import { tickTextContent } from "~/lib/tickTextContent";
 import { observeVisibleAnimation } from "../../lib/visibleAnimation";
 import { T, useGT, useMessages } from "gt-react";
-import { memo, use, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { memo, use, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
 import { workEntryDisplayIndicatesToolFailure } from "../../session-logic";
 import ChatMarkdown from "../ChatMarkdown";
@@ -63,6 +63,7 @@ import {
   workEntryIconName,
 } from "./TimelineWorkEntryRow.logic";
 import { formatWorkingTimerNow } from "./TimelineWorkGroupRows.logic";
+import { useWorkEntryRevealKey } from "./useWorkEntryReveal";
 
 export const WorkGroupSection = memo(function WorkGroupSection({
   anchorKey,
@@ -202,6 +203,7 @@ function ExpandedWorkGroupEntries({
     workGroupViewState: viewState,
     onToggleWorkEntry,
     onWorkEntryContentReady,
+    workEntryReveals,
   } = use(TimelineRowCtx);
   const gt = useGT();
   const [initialScrollIndex] = useState(() =>
@@ -304,6 +306,21 @@ function ExpandedWorkGroupEntries({
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reads expanded row sizes from LegendList's measured state after layout
   useLayoutEffect(updateExpandedContentHeight, [entries, updateExpandedContentHeight]);
+
+  // A reveal that lands while the group is open scrolls its list to the entry;
+  // one that opened the group already mounted it there.
+  const revealKey = useWorkEntryRevealKey(workEntryReveals, (entryId) =>
+    entries.some((entry) => entry.id === entryId),
+  );
+  const seenRevealKeyRef = useRef(revealKey);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls the mounted LegendList to a revealed entry
+  useEffect(() => {
+    if (revealKey === null || revealKey === seenRevealKeyRef.current) return;
+    seenRevealKeyRef.current = revealKey;
+    const entryId = workEntryReveals.get()?.entryId;
+    const index = entries.findIndex((entry) => entry.id === entryId);
+    if (index >= 0) void listRef.current?.scrollToIndex({ index, animated: false });
+  }, [entries, revealKey, workEntryReveals]);
 
   return (
     <WorkGroupViewCtx value={groupView}>

@@ -8,9 +8,9 @@ import {
 } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import { type ComponentProps, useState } from "react";
+import { type ComponentProps, useState, useEffect } from "react";
 
-import { primaryEnvironmentIdAtom } from "~/state/primaryEnvironment";
+import { localEnvironmentIdAtom, nativeBrowserEnvironmentIdAtom } from "~/state/primaryEnvironment";
 
 import { isElectron } from "~/env";
 import { useClientSettingsHydrated } from "~/hooks/useSettings";
@@ -98,7 +98,7 @@ function startAnnotationThemeSync(preview: DesktopPreviewBridge): () => void {
 function openLinkInPreview({ tabId, url, background }: DesktopPreviewOpenLinkEvent): void {
   const source = hostedBrowserSessions(
     readActivePreviewSessions(),
-    appAtomRegistry.get(primaryEnvironmentIdAtom),
+    appAtomRegistry.get(nativeBrowserEnvironmentIdAtom),
   ).find((session) => session.runtimeTabId === tabId);
   if (!source) return;
   void openUrlInPreview({
@@ -133,7 +133,16 @@ export function startElectronBrowserHost(): () => void {
 
 export function ElectronBrowserHost() {
   const previewByThreadKey = useActivePreviewSessions();
-  const primaryEnvironmentId = useAtomValue(primaryEnvironmentIdAtom);
+  const primaryEnvironmentId = useAtomValue(nativeBrowserEnvironmentIdAtom);
+  const localEnvironmentId = useAtomValue(localEnvironmentIdAtom);
+  const canHost = useEnvironmentScope(localEnvironmentId, AuthPreviewOperateScope);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keep the native bridge connected only while a permitted renderer can host pages.
+  useEffect(() => {
+    void window.desktopBridge?.setServiceBrowserReady?.(canHost && localEnvironmentId !== null);
+    return () => {
+      void window.desktopBridge?.setServiceBrowserReady?.(false);
+    };
+  }, [canHost, localEnvironmentId]);
   useDesktopHostedPreviewSessions(primaryEnvironmentId);
   const sessions = hostedBrowserSessions(previewByThreadKey, primaryEnvironmentId);
 

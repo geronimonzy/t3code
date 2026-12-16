@@ -41,6 +41,7 @@ import { PanelAnimationsPreview } from "./PanelAnimationsPreview";
 import { TypographySection } from "./TypographySettings";
 import { ThreadDetailsItemsRow } from "./ThreadDetailsItemsRow";
 import { SidebarRowLayoutRow } from "./SidebarRowLayoutRow";
+import { useActionTerminalLocation } from "../../lib/actionTerminalLocation";
 
 const ENVIRONMENT_IDENTIFICATION_LABELS: Record<EnvironmentIdentificationMode, string> = {
   artwork: msg("Artwork"),
@@ -112,6 +113,7 @@ export function AppearanceSettingsPanel() {
   const m = useMessages();
   const customThemes = useCustomThemes();
   const [isImportThemeOpen, setIsImportThemeOpen] = useState(false);
+  const [actionTerminalLocation, setActionTerminalLocation] = useActionTerminalLocation();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   const environmentStageLabel = useEnvironmentStageLabel();
@@ -340,6 +342,43 @@ export function AppearanceSettingsPanel() {
                   <SelectItem value="chat">{gt`Match chat (default)`}</SelectItem>
                   <SelectItem value="wide">{m(HTML_PREVIEW_WIDTH_LABELS.wide)}</SelectItem>
                   <SelectItem value="full">{m(HTML_PREVIEW_WIDTH_LABELS.full)}</SelectItem>
+                </SelectPopup>
+              </Select>
+            </div>
+          }
+        />
+        <SettingsRow
+          {...searchableSetting("action-terminal-location")}
+          description={gt`Where project actions open their terminal on this device.`}
+          resetAction={
+            actionTerminalLocation !== "drawer" ? (
+              <SettingResetButton
+                ariaLabel={gt`Reset action terminals to default`}
+                onClick={() => setActionTerminalLocation("drawer")}
+              />
+            ) : null
+          }
+          control={
+            <div className="w-full sm:w-40">
+              <Select
+                value={actionTerminalLocation}
+                onValueChange={(value) => {
+                  if (value === "drawer" || value === "right-panel")
+                    setActionTerminalLocation(value);
+                }}
+              >
+                <SelectTrigger
+                  size="sm"
+                  className="w-full min-w-0"
+                  aria-label={gt`Action terminals`}
+                >
+                  <SelectValue>
+                    {actionTerminalLocation === "drawer" ? gt`Bottom` : gt`Right panel`}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectPopup align="end" alignItemWithTrigger={false}>
+                  <SelectItem value="drawer">{gt`Bottom (default)`}</SelectItem>
+                  <SelectItem value="right-panel">{gt`Right panel`}</SelectItem>
                 </SelectPopup>
               </Select>
             </div>

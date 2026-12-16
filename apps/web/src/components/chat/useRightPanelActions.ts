@@ -5,7 +5,7 @@ import type { ToolCallDiffTarget } from "../../diffPanelStore";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import type { ThreadPreviewState } from "../../previewStateStore";
 import { formatFilePathForClipboard } from "@t3tools/client-runtime/media-actions";
-import { resolveWorkspaceFilePath } from "@t3tools/shared/path";
+import { isAbsolutePath, resolveWorkspaceFilePath } from "@t3tools/shared/path";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { writeTextToClipboard } from "../../hooks/useCopyToClipboard";
 import {
@@ -206,7 +206,8 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
   };
   const addDeviceSurfaceStable = useStableCallback(addDeviceSurface);
   const openFileSurface = (relativePath: string, tabMode?: FileTabMode) => {
-    if (!activeThreadRef || !activeProject) return;
+    // Host paths open without a project; workspace paths need one.
+    if (!activeThreadRef || (!activeProject && !isAbsolutePath(relativePath))) return;
     useRightPanelStore.getState().openFile(activeThreadRef, relativePath, undefined, tabMode);
   };
   const openFileSurfaceStable = useStableCallback(openFileSurface);

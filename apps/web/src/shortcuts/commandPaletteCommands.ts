@@ -10,6 +10,8 @@ import { overlayModeForCommand } from "../components/CommandPalette.logic";
 import { APPEARANCE_OPTIONS, notifyThemeSaveFailure } from "../components/CommandPaletteThemeItems";
 import { toggleThemeEditorForTheme } from "../components/settings/themeEditorStore";
 import { toastManager } from "../components/ui/toast";
+import { readIssueListPreferences } from "../components/issue/issueListPreferences";
+import { readPullRequestListPreferences } from "../components/pullRequest/pullRequestListPreferences";
 import { getThemeSnapshot, setAppearanceMode } from "../hooks/useTheme";
 import { isRightPanelOpen, selectActiveRightPanel, useRightPanelStore } from "../rightPanelStore";
 import { type CommandHandler, type CommandScopeOptions, registerCommands } from "./dispatcher";
@@ -111,6 +113,21 @@ export function installCommandPaletteCommands(
         if (event.repeat) return;
         dispatchCommandPalette({ _tag: "SetOpen", open: false });
         void router.navigate({ to: "/usage" });
+      },
+      // Fork: Issues and Pull requests shortcuts toggle: on that page they go back.
+      "issues.toggle": (event) => {
+        consume(event);
+        if (event.repeat) return;
+        dispatchCommandPalette({ _tag: "SetOpen", open: false });
+        if (router.state.location.pathname === "/issues") return window.history.back();
+        void router.navigate({ to: "/issues", search: readIssueListPreferences() });
+      },
+      "pullRequests.toggle": (event) => {
+        consume(event);
+        if (event.repeat) return;
+        dispatchCommandPalette({ _tag: "SetOpen", open: false });
+        if (router.state.location.pathname === "/pull-requests") return window.history.back();
+        void router.navigate({ to: "/pull-requests", search: readPullRequestListPreferences() });
       },
       "commandPalette.toggle": toggleOverlay("commandPalette.toggle"),
       "filePicker.toggle": toggleOverlay("filePicker.toggle"),

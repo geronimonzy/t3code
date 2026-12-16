@@ -418,6 +418,12 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("wide full width inline page render chart dashboard artifact centered")],
   },
   {
+    id: "action-terminal-location",
+    title: msg("Action terminals"),
+    to: "/settings/appearance",
+    searchTerms: [msg("project actions scripts run terminal drawer bottom right panel side tab")],
+  },
+  {
     id: "thread-details-items",
     title: msg("Thread details"),
     to: "/settings/appearance",

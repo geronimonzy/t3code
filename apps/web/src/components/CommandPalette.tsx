@@ -64,6 +64,7 @@ import { useLocation, useNavigate, useRouter } from "@tanstack/react-router";
 import {
   AppWindowIcon,
   ArrowLeftIcon,
+  GitBranchIcon,
   BotIcon,
   BugIcon,
   ChartNoAxesColumnIcon,
@@ -214,6 +215,7 @@ import {
 } from "../wslPaths";
 import {
   resolveCommandPaletteProject,
+  commandPaletteWorktreeTargets,
   ADDON_ICON_CLASS,
   browseInputEndPaddingClass,
   buildBrowseGroups,
@@ -248,7 +250,8 @@ import {
   reduceCommandPaletteSearchState,
   type SearchOverlayMode,
 } from "./CommandPalette.logic";
-import { resolveEnvironmentOptionLabel } from "./BranchToolbar.logic";
+import { ownedWorktreePaths, resolveEnvironmentOptionLabel } from "./BranchToolbar.logic";
+import { usePaginatedBranches } from "../state/queries";
 import { CommandPaletteContent, type PendingInputSelection } from "./CommandPaletteContent";
 import {
   selectCommandPaletteClientSettings,
@@ -638,6 +641,27 @@ function OpenCommandPaletteDialog(props: {
     : null;
   // Exclude subagents, delegated tasks, side chats, workflow steps, and departed copies so opening a project lands on a top-level thread.
   const threads = filterSearchableThreads(useVisibleThreadShells());
+  // The current project's other worktrees, for "New thread in worktree...".
+  const worktreeProject =
+    defaultProjectRef === null
+      ? null
+      : (projects.find(
+          (project) =>
+            project.environmentId === defaultProjectRef.environmentId &&
+            project.id === defaultProjectRef.projectId,
+        ) ?? null);
+  const worktreeRefs = usePaginatedBranches({
+    environmentId: worktreeProject?.environmentId ?? null,
+    cwd: worktreeProject?.workspaceRoot ?? null,
+  }).data?.refs;
+  const worktreeTargets =
+    worktreeProject && worktreeRefs
+      ? commandPaletteWorktreeTargets(
+          worktreeRefs,
+          worktreeProject.workspaceRoot,
+          ownedWorktreePaths(threads, worktreeProject.environmentId),
+        )
+      : [];
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const providersByEnvironment = useEnvironmentProviders();
   const activeThreadRefForSubagents = activeThread
@@ -1611,6 +1635,42 @@ function OpenCommandPaletteDialog(props: {
       addonIcon: <SquarePenIcon className={ADDON_ICON_CLASS} />,
       groups: [{ value: NEW_THREAD_IN_GROUP, label: gt`Projects`, items: projectThreadItems }],
     });
+
+    if (worktreeProject && worktreeTargets.length > 0) {
+      const projectRef = scopeProjectRef(worktreeProject.environmentId, worktreeProject.id);
+      actionItems.push({
+        kind: "submenu",
+        value: "action:new-thread-in-worktree",
+        searchTerms: ["new thread", "worktree", "branch", "adopt"],
+        title: gt`New thread in worktree...`,
+        icon: <GitBranchIcon className={ITEM_ICON_CLASS} />,
+        addonIcon: <GitBranchIcon className={ADDON_ICON_CLASS} />,
+        groups: [
+          {
+            value: "worktrees",
+            label: gt`Worktrees of ${{ project: worktreeProject.title }}`,
+            items: worktreeTargets.map((target) => ({
+              kind: "action" as const,
+              value: `new-thread-in-worktree:${target.worktreePath}`,
+              searchTerms: [target.branch, target.worktreePath],
+              title: target.branch,
+              description: target.hasThread
+                ? target.worktreePath
+                : gt`No thread · ${{ path: target.worktreePath }}`,
+              icon: <GitBranchIcon className={ITEM_ICON_CLASS} />,
+              run: async () => {
+                await handleNewThread(projectRef, {
+                  branch: target.branch,
+                  worktreePath: target.worktreePath,
+                  envMode: "worktree",
+                  startFromOrigin: false,
+                });
+              },
+            })),
+          },
+        ],
+      });
+    }
   }
 
   if (scratchTargetEnvironmentId !== null) {
@@ -2019,6 +2079,7 @@ function OpenCommandPaletteDialog(props: {
       ],
       title: gt`Open pull requests`,
       icon: <PullRequestGlyph.pullRequest className={ITEM_ICON_CLASS} />,
+      shortcutCommand: "pullRequests.toggle",
       run: async () => {
         await navigate({ to: "/pull-requests", search: readPullRequestListPreferences() });
       },
@@ -2036,6 +2097,7 @@ function OpenCommandPaletteDialog(props: {
       searchTerms: ["issues", "issue", "bugs", "tracker", "github", "triage"],
       title: gt`Open issues`,
       icon: <IssueGlyph.issue className={ITEM_ICON_CLASS} />,
+      shortcutCommand: "issues.toggle",
       run: async () => {
         await navigate({ to: "/issues", search: readIssueListPreferences() });
       },

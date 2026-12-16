@@ -429,7 +429,7 @@ describe("GhosttyTerminalSurface visibility", () => {
     expect(harness.onData.mock.calls).toEqual([["echo hi"]]);
   });
 
-  it("leaves Ctrl+Alt+V on Windows and Ctrl+V on Linux to the terminal program", async () => {
+  it("leaves Ctrl+Alt+V on Windows and Linux to the terminal program", async () => {
     const harness = createHarness();
     const readText = vi.fn(() => Promise.resolve("echo hi"));
     vi.stubGlobal("navigator", { platform: "Win32", clipboard: { readText } });
@@ -439,11 +439,29 @@ describe("GhosttyTerminalSurface visibility", () => {
 
     vi.stubGlobal("navigator", { platform: "Linux x86_64", clipboard: { readText } });
     const linux = await harness.create({ beforeKey: () => true });
-    key(linux, "v", "KeyV", { ctrlKey: true });
+    key(linux, "v", "KeyV", { ctrlKey: true, altKey: true });
 
-    expect(harness.onData.mock.calls).toEqual([["\x1b\x16"], ["\x16"]]);
+    expect(harness.onData.mock.calls).toEqual([["\x1b\x16"], ["\x1b\x16"]]);
     expect(readText).not.toHaveBeenCalled();
   });
+
+  it.each([{ shiftKey: false }, { shiftKey: true }])(
+    "pastes on Linux with Ctrl+V (shift %o) instead of sending ^V",
+    async (modifiers) => {
+      const harness = createHarness();
+      const read = Promise.resolve("echo hi");
+      vi.stubGlobal("navigator", {
+        platform: "Linux x86_64",
+        clipboard: { readText: () => read },
+      });
+      const surface = await harness.create({ beforeKey: () => true });
+
+      key(surface, "v", "KeyV", { ctrlKey: true, ...modifiers });
+      await read;
+
+      expect(harness.onData.mock.calls).toEqual([["echo hi"]]);
+    },
+  );
 
   it.each(["V keyup", "Meta keyup without V keyup"])(
     "accepts a later identical menu paste after %s",

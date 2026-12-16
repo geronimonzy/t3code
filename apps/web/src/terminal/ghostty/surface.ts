@@ -3,7 +3,7 @@ import {
   countThreadSearchOccurrences,
   findThreadSearchOccurrences,
 } from "@t3tools/shared/threadSearch";
-import { isMacPlatform, isWindowsPlatform } from "../../lib/utils";
+import { isMacPlatform } from "../../lib/utils";
 import { SELECTION_MULTI_CLICK_INTERVAL_MS } from "../../lib/selectionActions";
 import {
   collectWrappedTerminalLinkLine,
@@ -397,9 +397,9 @@ function isTerminalPasteShortcut(
   }
   if (!keys.has("v")) return false;
   if (isMacPlatform(platform)) return event.metaKey;
-  // Windows terminals paste on Ctrl+V; Linux terminals keep it for the shell's ^V.
-  if (isWindowsPlatform(platform)) return event.ctrlKey && !event.altKey && !event.metaKey;
-  return event.ctrlKey && event.shiftKey;
+  // Ctrl+V pastes on Linux too (fork choice): the shell's literal-next ^V is given up for it.
+  // Ctrl+Alt+V stays with the program, which agent CLIs use to paste clipboard images.
+  return event.ctrlKey && !event.altKey && !event.metaKey;
 }
 
 // X11/Wayland expects middle-click paste; macOS and Windows use it for autoscroll.

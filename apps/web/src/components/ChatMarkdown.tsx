@@ -1,5 +1,5 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { msg, T, useGT, useMessages } from "gt-react";
+import { type M, msg, T, useGT, useMessages } from "gt-react";
 import { resolvePathLinkTarget } from "@t3tools/shared/fileLinks";
 import { clientHostEnvironmentAtom } from "../state/clientHostEnvironment";
 import { buildFileLinkParentSuffixByPath, fileLinkLabel } from "@t3tools/shared/fileLinks";
@@ -204,7 +204,9 @@ import {
 import { textDirection } from "~/textDirection";
 import { useOpenLink } from "../browser/useOpenLink";
 import { loopbackWebPort, useOpenInSystemBrowser } from "../browser/useOpenInSystemBrowser";
-import { writeTextToClipboard } from "../hooks/useCopyToClipboard";
+import { type ClipboardTarget, writeTextToClipboard } from "../hooks/useCopyToClipboard";
+import { canCopyInlineCode } from "../markdown/inlineCodeCopy";
+import { showAnchoredCopyErrorToast, showAnchoredCopySuccessToast } from "./ui/anchoredCopyToast";
 import { isPreviewAvailableFor } from "../browser/previewRuntime";
 import { isPreviewSupportedInRuntime } from "../previewStateStore";
 import {
@@ -1350,6 +1352,35 @@ function MarkdownCode({
   );
 }
 
+const INLINE_CODE_CLIPBOARD: ClipboardTarget = {
+  target: "inline code",
+  unavailableMessage: msg("Clipboard API is unavailable while copying inline code."),
+  failureMessage: msg("Failed to copy inline code to the clipboard."),
+};
+
+/** Clicking plain inline code (not a link, chip, or part of a selection) copies it. */
+function handleInlineCodeClick(event: React.MouseEvent<HTMLElement>, m: M) {
+  if (!(event.target instanceof Element)) return;
+  const code = event.target.closest<HTMLElement>("code");
+  if (
+    !code ||
+    !canCopyInlineCode(
+      code.hasAttribute("data-inline-code"),
+      Boolean(code.closest("a,button,[data-slot=context-chip-label]")),
+      window.getSelection()?.isCollapsed === false,
+    ) ||
+    code.closest(".chat-markdown") !== event.currentTarget
+  )
+    return;
+  const anchor = { current: code };
+  void writeTextToClipboard(code.textContent ?? "", INLINE_CODE_CLIPBOARD).then(
+    (copied) => {
+      if (copied) showAnchoredCopySuccessToast(anchor, m);
+    },
+    (error: Error) => showAnchoredCopyErrorToast(anchor, error, m),
+  );
+}
+
 const CHAT_MARKDOWN_COMPONENTS = {
   h1: markdownHeadingRenderer(1),
   h2: markdownHeadingRenderer(2),
@@ -2423,6 +2454,7 @@ function ChatMarkdown({
       : null;
   const { componentState, handleCopy, markdownRef, localMediaPreview, closeLocalMediaPreview } =
     useChatMarkdownState({ text, inline, ...props }, streamingBlocks);
+  const m = useMessages();
   const Root = inline ? "span" : "div";
   const bindMarkdownRef = (node: HTMLElement | null) => {
     markdownRef.current = node;
@@ -2464,6 +2496,7 @@ function ChatMarkdown({
         componentState.isStreaming && (!remounted || text !== textAtMount) ? "" : undefined
       }
       onCopy={handleCopy}
+      onClick={(event) => handleInlineCodeClick(event, m)}
     >
       <ChatMarkdownRendererContext value={componentState}>{sources}</ChatMarkdownRendererContext>
       {localMediaPreview ? (

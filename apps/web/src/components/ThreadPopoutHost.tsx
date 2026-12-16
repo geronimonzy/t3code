@@ -70,6 +70,8 @@ const MAIN_WINDOW_COMMANDS = [
   "chat.newLocal",
   "chat.newWithoutProject",
   "usage.open",
+  "issues.toggle",
+  "pullRequests.toggle",
 ] as const satisfies ReadonlyArray<KeybindingCommand>;
 
 /**

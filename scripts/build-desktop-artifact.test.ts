@@ -785,6 +785,36 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     ),
   );
 
+  it.effect("leaves the Windows-host server compile cache out of the file count", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const fixture = yield* makeWindowsPayloadFixture({ copyUnpackedNatives: true });
+        const input = {
+          stageDistDir: fixture.stageDistDir,
+          appExecutableName: fixture.appExecutableName,
+          targetArch: "x64",
+          appVersion: WINDOWS_PAYLOAD_FIXTURE_VERSION,
+        } as const;
+        const before = yield* validateWindowsPackagedPayload(input);
+        const cacheDir = path.join(
+          fixture.packagedAppDir,
+          "resources",
+          "server-compile-cache",
+          "v26",
+        );
+        yield* fs.makeDirectory(cacheDir, { recursive: true });
+        for (let index = 0; index < 100; index += 1) {
+          yield* fs.writeFileString(path.join(cacheDir, `module-${String(index)}`), "cache");
+        }
+        const after = yield* validateWindowsPackagedPayload(input);
+
+        assert.equal(after.fileCount, before.fileCount);
+      }),
+    ),
+  );
+
   it.effect("rejects a sidecar whose extracted server bundle cannot resolve", () =>
     Effect.scoped(
       Effect.gen(function* () {

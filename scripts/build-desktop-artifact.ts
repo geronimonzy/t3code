@@ -1080,9 +1080,10 @@ export function resolveWindowsServerAsarIgnoreGlobs(arch: typeof BuildArch.Type)
   ];
 }
 
-// A build on a Windows host adds the server compile cache (about 22 files), which upstream's
-// cross-build from Linux skips; 80 only fits the cross-build.
-export const WINDOWS_PACKAGED_PAYLOAD_FILE_LIMIT = 120;
+export const WINDOWS_PACKAGED_PAYLOAD_FILE_LIMIT = 80;
+// Only a build on a Windows host writes the server compile cache (one file per server module),
+// so the file limit leaves it out; upstream's cross-build from Linux never has it.
+const WINDOWS_PAYLOAD_UNCOUNTED_DIRS = new Set(["resources/server-compile-cache"]);
 export const WINDOWS_SERVER_RESOURCE_SOURCE_DIR = "apps/desktop/prod-resources/windows-server";
 export const WINDOWS_SERVER_EXTRA_RESOURCES = [
   {
@@ -3363,7 +3364,10 @@ function collectUnpackedAsarFiles(
   return output;
 }
 
-const countPayloadFiles = Effect.fn("desktopArtifact.countPayloadFiles")(function* (root: string) {
+const countPayloadFiles = Effect.fn("desktopArtifact.countPayloadFiles")(function* (
+  root: string,
+  uncountedDirs: ReadonlySet<string> = new Set(),
+) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const pendingDirectories = [root];
@@ -3377,7 +3381,8 @@ const countPayloadFiles = Effect.fn("desktopArtifact.countPayloadFiles")(functio
       const entryPath = path.join(directory, name);
       const kind = yield* resolveEntryType(fs, entryPath, type);
       if (kind === "Directory") {
-        pendingDirectories.push(entryPath);
+        const relative = path.relative(root, entryPath).split(path.sep).join("/");
+        if (!uncountedDirs.has(relative)) pendingDirectories.push(entryPath);
       } else if (kind === "File") {
         count += 1;
       }
@@ -3696,7 +3701,7 @@ export const validateWindowsPackagedPayload = Effect.fn(
     }
   }
 
-  const fileCount = yield* countPayloadFiles(packagedAppDir);
+  const fileCount = yield* countPayloadFiles(packagedAppDir, WINDOWS_PAYLOAD_UNCOUNTED_DIRS);
   if (fileCount > fileLimit) {
     return yield* new WindowsPackagedPayloadValidationError({
       reason: "file-limit-exceeded",

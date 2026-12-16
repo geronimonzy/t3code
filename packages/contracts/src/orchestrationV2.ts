@@ -1193,6 +1193,15 @@ export const OrchestrationV2Subagent = Schema.Struct({
    */
   parked: Schema.optional(Schema.Literal(true)),
   progress: Schema.optional(Schema.String),
+  /** Its own git worktree when not the parent's checkout; null once that worktree is removed. */
+  worktree: Schema.optional(
+    Schema.NullOr(
+      Schema.Struct({
+        path: TrimmedNonEmptyString,
+        branch: Schema.NullOr(TrimmedNonEmptyString),
+      }),
+    ),
+  ),
   workflow: Schema.optional(OrchestrationV2SubagentWorkflow),
   result: Schema.NullOr(Schema.String),
   startedAt: Schema.NullOr(Schema.DateTimeUtc),

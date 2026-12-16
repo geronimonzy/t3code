@@ -508,6 +508,7 @@ const PROMPT_NARROWING_BLOCKING_FILTERS = [
   "scheduledRunMessageId",
   "runStatuses",
   "latestRunLimit",
+  "excludeRolledBackUsage",
   "turnItemRunId",
   "turnItemRunIds",
   "turnItemNodeIds",
@@ -559,6 +560,8 @@ export interface ProjectionRecordFilter {
   readonly runningProviderTurnsOnly?: true;
   /** Keeps the highest-ordinal turn of the selected provider thread. */
   readonly latestProviderTurnOnly?: true;
+  /** Excludes provider turns and turn items belonging to rolled-back runs. */
+  readonly excludeRolledBackUsage?: true;
   /** Only the provider turn whose token usage was updated last. */
   readonly latestProviderTurnUsageOnly?: true;
   readonly runtimeRequestStatuses?: ReadonlyArray<OrchestrationV2RuntimeRequest["status"]>;
@@ -4778,6 +4781,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         ${filter?.turnItemRequestIds === undefined ? sql`` : sql`AND json_extract(payload_json, '$.requestId') IN (SELECT value FROM json_each(${encodeIdList(filter.turnItemRequestIds)}))`}
         ${filter?.turnItemTypes === undefined ? sql`` : sql`AND type IN (SELECT value FROM json_each(${encodeIdList(filter.turnItemTypes)}))`}
         ${filter?.turnItemStatuses === undefined ? sql`` : sql`AND status IN (SELECT value FROM json_each(${encodeIdList(filter.turnItemStatuses)}))`}
+        ${
+          filter?.excludeRolledBackUsage
+            ? sql`AND (run_id IS NULL OR run_id NOT IN (
+                SELECT run_id FROM orchestration_v2_projection_runs
+                WHERE thread_id = ${threadId} AND status = 'rolled_back'
+              ))`
+            : sql``
+        }
         ${filter?.turnItemRunId === undefined ? sql`` : sql`AND run_id = ${filter.turnItemRunId}`}
         ${filter?.turnItemNodeIds === undefined ? sql`` : sql`AND node_id IN (SELECT value FROM json_each(${encodeIdList(filter.turnItemNodeIds)}))`}
         ${filter?.turnItemRunIds === undefined ? sql`` : turnItemRunIdsMatch(threadId, filter.turnItemRunIds)}
@@ -5832,6 +5843,19 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   : sql`AND run_attempt_id IN (
                       SELECT attempt_id FROM orchestration_v2_projection_run_attempts
                       WHERE thread_id = ${threadId} ${inRecentRuns("run_id")})`
+              }
+              ${
+                filter?.excludeRolledBackUsage
+                  ? sql`AND NOT EXISTS (
+                      SELECT 1 FROM orchestration_v2_projection_runs r
+                      WHERE r.status = 'rolled_back' AND r.run_id = COALESCE(
+                        (SELECT a.run_id FROM orchestration_v2_projection_run_attempts a
+                         WHERE a.attempt_id = orchestration_v2_projection_provider_turns.run_attempt_id),
+                        (SELECT n.run_id FROM orchestration_v2_projection_nodes n
+                         WHERE n.node_id = orchestration_v2_projection_provider_turns.node_id)
+                      )
+                    )`
+                  : sql``
               }
               ${filter?.providerTurnAttemptIds === undefined ? sql`` : sql`AND run_attempt_id IN (SELECT value FROM json_each(${encodeIdList(filter.providerTurnAttemptIds)}))`}
               ${filter?.providerTurnAttemptId === undefined ? sql`` : sql`AND run_attempt_id IS ${filter.providerTurnAttemptId}`}

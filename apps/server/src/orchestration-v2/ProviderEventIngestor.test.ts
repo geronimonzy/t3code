@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import {
+  EventId,
   NodeId,
   PlanId,
   ProjectId,
@@ -23,6 +24,7 @@ import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
+import * as ProjectStore from "./ProjectStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
@@ -58,6 +60,7 @@ const layer = (() => {
         stores,
         EventSink.layer.pipe(Layer.provide(Layer.mergeAll(stores, database))),
         IdAllocator.layer,
+        ProjectStore.layer.pipe(Layer.provide(database)),
         ThreadCommandExecutor.layer,
         ProviderInstanceRegistry.layerEmpty,
       ).pipe(Layer.provideMerge(git)),
@@ -127,6 +130,96 @@ describe("ProviderEventIngestor plan updates", () => {
       yield* createThread;
       assert.equal(yield* reportedBy(laterRunId), laterRunId);
       assert.equal(yield* reportedBy(originRunId), originRunId);
+    }).pipe(Effect.provide(layer)),
+  );
+});
+
+describe("ProviderEventIngestor workspace moves", () => {
+  const providerSessionId = ProviderSessionId.make("provider-session:ingest-plan");
+  const setProjectRoot = (sequence: number, workspaceRoot: string) =>
+    Effect.gen(function* () {
+      const projects = yield* ProjectStore.ProjectStoreV2;
+      const at = DateTime.formatIso(yield* DateTime.now);
+      const projectId = ProjectId.make("project:ingest-plan");
+      yield* projects.apply({
+        aggregateKind: "project",
+        aggregateId: projectId,
+        occurredAt: at,
+        commandId: null,
+        causationEventId: null,
+        correlationId: null,
+        metadata: {},
+        sequence,
+        eventId: EventId.make(`event:project-root:${sequence}`),
+        ...(sequence === 1
+          ? {
+              type: "project.created" as const,
+              payload: {
+                projectId,
+                title: "Project",
+                workspaceRoot,
+                defaultModelSelection: null,
+                scripts: [],
+                createdAt: at,
+                updatedAt: at,
+              },
+            }
+          : {
+              type: "project.meta-updated" as const,
+              payload: { projectId, workspaceRoot, updatedAt: at },
+            }),
+      });
+    });
+  const move = (checkoutPath: string, branch: string | null) =>
+    Effect.gen(function* () {
+      const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
+      const stored = yield* ingestor.ingestNormalized({
+        providerSessionId,
+        providerInstanceId: instanceId,
+        threadId,
+        event: {
+          type: "provider_thread.workspace_moved",
+          driver: ProviderDriverKind.make("claudeAgent"),
+          threadId,
+          checkoutPath,
+          branch,
+        },
+      });
+      const thread = yield* (yield* ProjectionStore.ProjectionStoreV2).getThread(threadId);
+      return {
+        events: stored.map(({ event }) => event.type),
+        worktreePath: thread.worktreePath,
+        branch: thread.branch,
+      };
+    });
+
+  // The thread follows its provider session into another checkout without a
+  // thread.metadata.update command, which would detach that session.
+  it.effect("moves the thread's workspace where its provider session moved itself", () =>
+    Effect.gen(function* () {
+      yield* createThread;
+      yield* setProjectRoot(1, "/repo");
+
+      assert.deepEqual(yield* move("/repo/.claude/worktrees/feature", "feature"), {
+        events: ["thread.metadata-updated"],
+        worktreePath: "/repo/.claude/worktrees/feature",
+        branch: "feature",
+      });
+      assert.deepEqual((yield* move("/repo/.claude/worktrees/feature", "feature")).events, []);
+      // Back in the project's own folder (a trailing slash does not matter).
+      assert.deepEqual(yield* move("/repo/", "main"), {
+        events: ["thread.metadata-updated"],
+        worktreePath: null,
+        branch: "main",
+      });
+
+      // A project rooted in a linked worktree keeps the main checkout as a worktree path.
+      yield* setProjectRoot(2, "/repo/.claude/worktrees/feature");
+      assert.deepEqual((yield* move("/repo", "main")).worktreePath, "/repo");
+      assert.deepEqual(
+        (yield* move("/repo/.claude/worktrees/feature", "feature")).worktreePath,
+        null,
+      );
     }).pipe(Effect.provide(layer)),
   );
 });

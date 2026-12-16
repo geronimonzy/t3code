@@ -33,6 +33,7 @@ import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ScheduledTasks from "../../../scheduledTasks/ScheduledTaskService.ts";
 import { queuedRunsInDeliveryOrder } from "../../../orchestration-v2/QueuedRunOrder.ts";
 import { rejectionText } from "../../../orchestration-v2/runOutput.ts";
+import { latestContextUsage } from "./contextUsage.ts";
 import { ThreadToolkit } from "./tools.ts";
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
@@ -230,6 +231,35 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         runCount: task.runCount,
         nextRunAt: task.nextRunAt,
       };
+    }),
+  ),
+  t3_context_usage: McpToolAccess.reads(() =>
+    Effect.gen(function* () {
+      const { projection } = yield* readThread(
+        undefined,
+        ["providerTurns", "providerThreads", "turnItems"],
+        {
+          turnItemTypes: ["compaction"],
+          turnItemStatuses: ["completed"],
+          excludeRolledBackUsage: true,
+        },
+      );
+      const active = projection.providerThreads.find(
+        (thread) => thread.id === projection.thread.activeProviderThreadId,
+      );
+      const turns = projection.providerTurns.filter(
+        (turn) => !active || turn.providerThreadId === active.id,
+      );
+      const compaction = projection.turnItems.findLast(
+        (item) =>
+          item.type === "compaction" &&
+          (!active || !item.providerThreadId || item.providerThreadId === active.id),
+      );
+      return latestContextUsage(
+        turns,
+        active,
+        compaction?.type === "compaction" ? compaction : undefined,
+      );
     }),
   ),
   t3_thread_search: McpToolAccess.readsHistory((input) =>

@@ -70,6 +70,7 @@ import {
   type McpServerStatus as ClaudeMcpServerStatus,
   query,
   resolveSettings as resolveClaudeSettings,
+  type HookInput,
   type Options as ClaudeQueryOptions,
   type PermissionMode,
   type PermissionResult,
@@ -2966,6 +2967,7 @@ export function makeClaudeQueryOptions(input: {
   readonly disallowedTools?: ReadonlyArray<string>;
   readonly permissionMode?: PermissionMode;
   readonly canUseTool?: CanUseTool;
+  readonly hooks?: ClaudeQueryOptions["hooks"];
   readonly onUserDialog?: ClaudeQueryOptions["onUserDialog"];
   readonly onElicitation?: ClaudeQueryOptions["onElicitation"];
   readonly onStop?: HookCallback;
@@ -3148,9 +3150,13 @@ export function makeClaudeQueryOptions(input: {
         ...launchAppendSystemPrompt,
       ].join("\n\n"),
     },
-    ...(deviceInstructions || browserInstructions || input.onStop !== undefined
+    ...(deviceInstructions ||
+    browserInstructions ||
+    input.onStop !== undefined ||
+    input.hooks !== undefined
       ? {
           hooks: {
+            ...input.hooks,
             ...(deviceInstructions || browserInstructions
               ? {
                   SubagentStart: [
@@ -3284,6 +3290,7 @@ export const CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS: ReadonlyArray<string> = [
   "mcp__t3-code__t3_project_list",
   "mcp__t3-code__t3_project_read",
   "mcp__t3-code__t3_thread_search",
+  "mcp__t3-code__t3_context_usage",
   "mcp__t3-code__t3_preview_list",
   "mcp__t3-code__t3_environment_read",
   "mcp__t3-code__t3_environment_links",
@@ -6860,6 +6867,88 @@ function claudeProposedPlan(input: unknown): string | null {
   return typeof plan === "string" && plan.trim().length > 0 ? plan.trim() : null;
 }
 
+/**
+ * The folder Claude moved its session to, if the hook reports a move: a
+ * shell `cd` fires CwdChanged, while EnterWorktree and ExitWorktree change
+ * the session's folder without it and name the new one in their result.
+ */
+function claudeMovedSessionCwd(hookInput: HookInput): string | null {
+  if (hookInput.hook_event_name === "CwdChanged") return hookInput.new_cwd;
+  if (hookInput.hook_event_name !== "PostToolUse") return null;
+  const response = hookInput.tool_response;
+  if (typeof response !== "object" || response === null) return null;
+  const folder =
+    hookInput.tool_name === "EnterWorktree"
+      ? (response as { worktreePath?: unknown }).worktreePath
+      : hookInput.tool_name === "ExitWorktree"
+        ? (response as { originalCwd?: unknown }).originalCwd
+        : undefined;
+  return typeof folder === "string" && folder.length > 0 ? folder : null;
+}
+
+/**
+ * The git checkout holding a folder: top folder, common git dir (shared by a
+ * main checkout and its linked worktrees), whether it is linked, and branch
+ * (null when detached). Null outside a repository. Reads files only, so a hook can run it.
+ */
+const resolveGitCheckout = Effect.fnUntraced(function* (folder: string) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  let directory = path.resolve(folder);
+  for (;;) {
+    const dotGit = path.join(directory, ".git");
+    const info = yield* fileSystem.stat(dotGit).pipe(Effect.option);
+    if (Option.isSome(info)) {
+      let gitDir = dotGit;
+      let commonDir = dotGit;
+      if (info.value.type === "File") {
+        // A linked worktree (or a submodule) points at its own git dir; a
+        // worktree's git dir names the main repository's in `commondir`.
+        const pointer = yield* fileSystem.readFileString(dotGit).pipe(Effect.option);
+        const target = Option.isSome(pointer)
+          ? /^gitdir:\s*(.+?)\s*$/m.exec(pointer.value)?.[1]
+          : undefined;
+        if (target === undefined) return null;
+        gitDir = path.resolve(directory, target);
+        const common = yield* fileSystem
+          .readFileString(path.join(gitDir, "commondir"))
+          .pipe(Effect.option);
+        commonDir =
+          Option.isSome(common) && common.value.trim().length > 0
+            ? path.resolve(gitDir, common.value.trim())
+            : gitDir;
+      } else if (info.value.type !== "Directory") {
+        return null;
+      }
+      const head = yield* fileSystem.readFileString(path.join(gitDir, "HEAD")).pipe(Effect.option);
+      const branch = Option.isSome(head)
+        ? (/^ref: refs\/heads\/(.+)$/.exec(head.value.trim())?.[1] ?? null)
+        : null;
+      return {
+        path: directory,
+        commonDir: yield* fileSystem
+          .realPath(commonDir)
+          .pipe(Effect.orElseSucceed(() => commonDir)),
+        linked: commonDir !== gitDir,
+        branch,
+      };
+    }
+    const parent = path.dirname(directory);
+    if (parent === directory) return null;
+    directory = parent;
+  }
+});
+
+/**
+ * The linked git worktree holding a folder: its top folder and checked-out
+ * branch. A main checkout, a submodule, or a folder outside any repository
+ * yields null.
+ */
+export const resolveLinkedGitWorktree = Effect.fnUntraced(function* (folder: string) {
+  const checkout = yield* resolveGitCheckout(folder);
+  return checkout?.linked === true ? { path: checkout.path, branch: checkout.branch } : null;
+});
+
 export interface ClaudeAdapterOptions {
   readonly instanceId: ProviderInstanceId;
   readonly settings: ClaudeSettings;
@@ -7203,7 +7292,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         const backgroundCompactionEnabled = input.backgroundCompaction ?? Effect.succeed(false);
         const sessionScope = yield* Effect.scope;
         const now = yield* DateTime.now;
-        const session = providerSession({
+        let session = providerSession({
           providerSessionId: input.providerSessionId,
           providerInstanceId: adapterOptions.instanceId,
           cwd: input.runtimePolicy.cwd,
@@ -8107,6 +8196,125 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             },
           });
         });
+
+        // Claude removes an isolated subagent's worktree when the subagent
+        // changed nothing. A finished subagent whose worktree folder is gone
+        // records that, so its child thread returns to the parent's checkout.
+        const releaseRemovedSubagentWorktrees = Effect.gen(function* () {
+          for (const subagent of (yield* Ref.get(sessionSubagentsByTaskId)).values()) {
+            const worktree = subagent.task.worktree;
+            if (!worktree || subagent.task.status === "running") continue;
+            const exists = yield* fileSystem
+              .exists(worktree.path)
+              .pipe(Effect.orElseSucceed(() => true));
+            if (exists) continue;
+            subagent.task = { ...subagent.task, worktree: null, updatedAt: yield* DateTime.now };
+            yield* emitProviderEvent({
+              type: "subagent.updated",
+              driver: CLAUDE_PROVIDER,
+              subagent: subagent.task,
+            });
+          }
+        });
+
+        // A subagent run with worktree isolation works in its own git worktree,
+        // which no SDK message names. Its tool calls report the folder they run
+        // in, so the first call from a subagent records that worktree on it.
+        const subagentsCheckedForWorktree = new Set<string>();
+        const observeSubagentWorktree = Effect.fn("ClaudeAdapter.observeSubagentWorktree")(
+          function* (hookInput: Parameters<HookCallback>[0], sessionCwd: string | null) {
+            const taskId = hookInput.agent_id;
+            if (
+              hookInput.hook_event_name !== "PreToolUse" ||
+              taskId === undefined ||
+              subagentsCheckedForWorktree.has(taskId)
+            ) {
+              return;
+            }
+            // Registered from task_started; a call that races ahead of it is
+            // checked again on the next one.
+            const subagent = (yield* Ref.get(sessionSubagentsByTaskId)).get(taskId);
+            if (subagent === undefined) return;
+            subagentsCheckedForWorktree.add(taskId);
+            const worktree = yield* resolveLinkedGitWorktree(hookInput.cwd);
+            if (worktree === null) return;
+            const sessionWorktree =
+              sessionCwd === null ? null : yield* resolveLinkedGitWorktree(sessionCwd);
+            if (sessionWorktree?.path === worktree.path) return;
+            subagent.task = { ...subagent.task, worktree, updatedAt: yield* DateTime.now };
+            yield* emitProviderEvent({
+              type: "subagent.updated",
+              driver: CLAUDE_PROVIDER,
+              subagent: subagent.task,
+            });
+          },
+          (effect) =>
+            effect.pipe(
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+              Effect.provideService(Path.Path, path),
+              Effect.ignoreCause,
+            ),
+        );
+
+        // Where the main session works once Claude moved it itself; null
+        // until then, so consumers keep the thread's cwd.
+        let movedSessionCwd: string | null = null;
+        // The checkout the thread currently lives in. Cached because
+        // ExitWorktree(remove) can delete the old checkout before its hook
+        // runs, so the old folder must never be re-resolved.
+        let currentCheckout: { path: string; commonDir: string } | null = null;
+        // Claude moves its own session (EnterWorktree, ExitWorktree, a `cd`). A move into
+        // another checkout of the thread's repository moves the thread, its branch and later
+        // turns with it; a move within the checkout or out of the repository changes nothing.
+        const followSessionCwd = Effect.fn("ClaudeAdapter.followSessionCwd")(
+          function* (
+            hookInput: Parameters<HookCallback>[0],
+            threadId: ThreadId,
+            threadCwd: string | null,
+          ) {
+            // A subagent's own folder is handled by observeSubagentWorktree.
+            if (hookInput.agent_id !== undefined) return;
+            const newCwd = claudeMovedSessionCwd(hookInput);
+            if (newCwd === null) return;
+            if (currentCheckout === null) {
+              if (threadCwd === null) return;
+              currentCheckout = yield* resolveGitCheckout(threadCwd);
+            }
+            const current = currentCheckout;
+            const next = yield* resolveGitCheckout(newCwd);
+            if (
+              current === null ||
+              next === null ||
+              current.commonDir !== next.commonDir ||
+              current.path === next.path
+            ) {
+              return;
+            }
+            movedSessionCwd = newCwd;
+            currentCheckout = { path: next.path, commonDir: next.commonDir };
+            session = { ...session, cwd: newCwd, updatedAt: yield* DateTime.now };
+            // Persist the new cwd so a later model change does not see a
+            // stale session cwd and restart the session.
+            yield* emitProviderEvent({
+              type: "provider_session.updated",
+              driver: CLAUDE_PROVIDER,
+              providerSession: session,
+            });
+            yield* emitProviderEvent({
+              type: "provider_thread.workspace_moved",
+              driver: CLAUDE_PROVIDER,
+              threadId,
+              checkoutPath: next.path,
+              branch: next.branch,
+            });
+          },
+          (effect) =>
+            effect.pipe(
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+              Effect.provideService(Path.Path, path),
+              Effect.ignoreCause,
+            ),
+        );
 
         // Claude has no recovered frame; the next assistant message proves recovery.
         // Runs on every model output frame and is almost always a no-op; only a pending retry gets a span.
@@ -9149,7 +9357,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             .subagentLaunchToolUseId({
               sessionId: resume.nativeThreadId,
               agentId: resume.taskId,
-              dir: resume.context.input.runtimePolicy.cwd,
+              dir: movedSessionCwd ?? resume.context.input.runtimePolicy.cwd,
               environment: adapterOptions.environment,
               threadId: resume.context.input.threadId,
               providerSessionId: input.providerSessionId,
@@ -11617,6 +11825,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           for (const toolCall of endingSubagentCalls) {
             subagentToolCalls.delete(toolCall.nativeItemId);
           }
+          yield* releaseRemovedSubagentWorktrees;
 
           const fallbackText = joinFallbackText(
             input.context.assistant.earlierFallbackText,
@@ -15872,6 +16081,61 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   allowDangerouslySkipPermissions: queryPolicy.allowDangerouslySkipPermissions,
                 }),
             canUseTool,
+            hooks: {
+              // Observes only and never blocks: it answers after at most a few
+              // file reads, once per subagent.
+              PreToolUse: [
+                {
+                  hooks: [
+                    (hookInput) =>
+                      runPromise(
+                        observeSubagentWorktree(
+                          hookInput,
+                          movedSessionCwd ?? turnInput.runtimePolicy.cwd,
+                        ),
+                      ).then(
+                        () => ({}),
+                        () => ({}),
+                      ),
+                  ],
+                },
+              ],
+              CwdChanged: [
+                {
+                  hooks: [
+                    (hookInput) =>
+                      runPromise(
+                        followSessionCwd(
+                          hookInput,
+                          turnInput.threadId,
+                          turnInput.runtimePolicy.cwd,
+                        ),
+                      ).then(
+                        () => ({}),
+                        () => ({}),
+                      ),
+                  ],
+                },
+              ],
+              PostToolUse: [
+                {
+                  matcher: "EnterWorktree|ExitWorktree",
+                  hooks: [
+                    (hookInput) =>
+                      runPromise(
+                        followSessionCwd(
+                          hookInput,
+                          turnInput.threadId,
+                          turnInput.runtimePolicy.cwd,
+                        ),
+                      ).then(
+                        () => ({}),
+                        () => ({}),
+                      ),
+                  ],
+                },
+              ],
+            },
             onUserDialog,
             onElicitation,
             onStop,

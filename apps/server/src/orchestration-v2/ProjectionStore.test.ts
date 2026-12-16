@@ -1712,6 +1712,19 @@ it.effect("command reads narrow records and prompts without compaction", () =>
     );
     yield* updatePlanningFixtures([movedQueue, endedRun], "hidden-prompt");
     assert.lengthOf((yield* readPlanning()).runs, 15);
+
+    // Context usage reads skip the provider turns and compactions of rolled-back run 13.
+    yield* compaction(13, "completed");
+    const usageRecords = yield* store.getThreadRecords(threadId, ["providerTurns", "turnItems"], {
+      excludeRolledBackUsage: true,
+      turnItemTypes: ["compaction"],
+      turnItemStatuses: ["completed"],
+    });
+    assert.deepEqual(
+      ordinals(usageRecords.providerTurns.map((turn) => turn.runAttemptId)),
+      all.filter((n) => n !== 13),
+    );
+    assert.deepEqual(ordinals(usageRecords.turnItems.map((item) => item.runId)), [7]);
   }).pipe(Effect.provide(layerTest)),
 );
 

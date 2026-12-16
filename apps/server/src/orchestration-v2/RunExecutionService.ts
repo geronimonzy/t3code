@@ -513,6 +513,7 @@ export function routeProviderEvent(
       ];
     }
     case "thread_model_selection.updated":
+    case "provider_thread.workspace_moved":
       return [event.threadId === input.threadId, state];
     case "provider_thread.updated": {
       const belongs =

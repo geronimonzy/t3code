@@ -24,6 +24,7 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlError from "effect/sql/SqlError";
 
@@ -38,6 +39,7 @@ import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.
 import { UsageLimitResetFallback } from "../usage/UsageLimitSources.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import * as ProjectStore from "./ProjectStore.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { makeProviderFailureTurnItem } from "@t3tools/provider-core/server/failure";
@@ -259,6 +261,9 @@ const opensLiveTurnQuestion = (
   event.runtimeRequest.responseCapability.type === "live" &&
   event.runtimeRequest.providerTurnId !== null;
 
+const trimTrailingSeparators = (folder: string) =>
+  folder.length > 1 ? folder.replace(/[\\/]+$/, "") : folder;
+
 export const layer: Layer.Layer<
   ProviderEventIngestorV2,
   never,
@@ -266,6 +271,7 @@ export const layer: Layer.Layer<
   | GitVcsDriver.GitVcsDriver
   | IdAllocator.IdAllocatorV2
   | ProjectionStore.ProjectionStoreV2
+  | ProjectStore.ProjectStoreV2
   | ThreadCommandExecutor.ThreadCommandExecutor
   | ProviderInstanceRegistry.ProviderInstanceRegistry
 > = Layer.effect(
@@ -274,6 +280,7 @@ export const layer: Layer.Layer<
     const eventSink = yield* EventSink.EventSinkV2;
     const git = yield* GitVcsDriver.GitVcsDriver;
     const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const projectStore = yield* ProjectStore.ProjectStoreV2;
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
     const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
     const analytics = yield* ProviderTurnAnalytics;
@@ -651,6 +658,41 @@ export const layer: Layer.Layer<
                   type: "thread.model-selection-updated",
                   threadId: thread.id,
                   payload: { ...thread, modelSelection: { ...current, options }, updatedAt: now },
+                  occurredAt: now,
+                }),
+              ];
+            }
+            case "provider_thread.workspace_moved": {
+              // Written here rather than dispatched as thread.metadata.update: the
+              // provider session moved itself, so it must stay attached, and that
+              // command detaches every session on a workspace change.
+              const { threadId, checkoutPath, branch } = input.event;
+              const thread = yield* projections.getThread(threadId).pipe(
+                Effect.catchTags({
+                  ProjectionStoreThreadNotFoundError: () => Effect.succeed(null),
+                }),
+              );
+              if (thread === null) return [];
+              // A thread in its project's own root has no worktree path, so the
+              // destination counts as the project root only when it is that folder.
+              const project = yield* projectStore
+                .getShell(thread.projectId)
+                .pipe(Effect.orElseSucceed(() => Option.none()));
+              const worktreePath =
+                Option.isSome(project) &&
+                trimTrailingSeparators(project.value.workspaceRoot) ===
+                  trimTrailingSeparators(checkoutPath)
+                  ? null
+                  : checkoutPath;
+              if (thread.worktreePath === worktreePath && thread.branch === branch) {
+                return [];
+              }
+              const now = yield* DateTime.now;
+              return [
+                yield* makeDomainEvent(input, {
+                  type: "thread.metadata-updated",
+                  threadId,
+                  payload: { ...thread, worktreePath, branch, updatedAt: now },
                   occurredAt: now,
                 }),
               ];
@@ -1083,7 +1125,9 @@ export const layer: Layer.Layer<
               (effect) =>
                 input.event.type === "app_thread.created"
                   ? threadCommands.withLock(input.event.appThread.id, effect)
-                  : input.event.type === "thread_model_selection.updated"
+                  : // These rewrite the whole thread row, so they read and write under the thread's lock.
+                    input.event.type === "thread_model_selection.updated" ||
+                      input.event.type === "provider_thread.workspace_moved"
                     ? threadCommands.withLock(input.event.threadId, effect)
                     : opensLiveTurnQuestion(input.event)
                       ? // An agent's steer checks for this question under the same lock.

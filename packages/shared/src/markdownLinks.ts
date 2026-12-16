@@ -304,9 +304,6 @@ export function inlineCodeFilePathCandidate(codeText: string): string | null {
     candidate.startsWith("/") ||
     isWindowsAbsolutePath(candidate);
   if (!hasExplicitPathShape) {
-    // Markdown destinations accept `patches/`. Inline code still needs a
-    // file-shaped final segment, so a trailing slash stays plain code.
-    if (withoutPosition.endsWith("/")) return null;
     // Link destinations allow these in a name; in code they are `!dist/a.js`, `a.ts,b.ts`,
     // `make&&./run.sh`. Tested decoded, so `docs/My%20File.md` is still a file.
     const decodedPath = safeDecodeURIComponent(
@@ -321,6 +318,11 @@ export function inlineCodeFilePathCandidate(codeText: string): string | null {
         .split(/[\\/]/)
         .at(-1) ?? "";
     if (VERSION_SUFFIX_PATTERN.test(basename)) return null;
+    // A trailing slash marks a folder, so it needs no extension; a file-shaped
+    // name before the slash (`src/main.ts/`) stays plain code.
+    if (withoutPosition.endsWith("/")) {
+      return hasPosition || FILE_EXTENSION_PATTERN.test(basename) ? null : candidate;
+    }
     if (!FILE_EXTENSION_PATTERN.test(basename)) {
       if (!hasPosition) return EXTENSIONLESS_FILE_NAMES.has(basename) ? candidate : null;
       // A `:line` suffix alone does not make `I/W217:220` a file reference.

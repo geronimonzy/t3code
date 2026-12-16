@@ -805,6 +805,7 @@ function layerTest(input: {
         layerConfiguredEventSink,
         IdAllocator.layer,
         layerTestStores,
+        ProjectStore.layer.pipe(Layer.provide(layerTestDatabase)),
         ThreadCommandExecutor.layer,
       ).pipe(Layer.provideMerge(layerRealGit)),
     ),

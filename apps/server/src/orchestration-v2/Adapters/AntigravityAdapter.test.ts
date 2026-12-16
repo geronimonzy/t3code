@@ -71,6 +71,7 @@ import * as ProviderInstanceRegistry from "../../provider/ProviderInstanceRegist
 import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
 import * as EventSink from "../EventSink.ts";
 import * as EventStore from "../EventStore.ts";
+import * as ProjectStore from "../ProjectStore.ts";
 import * as ProjectionStore from "../ProjectionStore.ts";
 import * as ProviderEventIngestor from "../ProviderEventIngestor.ts";
 import * as ThreadCommandExecutor from "../ThreadCommandExecutor.ts";
@@ -1962,6 +1963,7 @@ describe("AntigravityAdapter work after the prompt ends", () => {
               stores,
               eventSink,
               IdAllocator.layer,
+              ProjectStore.layer.pipe(Layer.provide(database)),
               ThreadCommandExecutor.layer,
             ).pipe(Layer.provideMerge(git)),
           ),

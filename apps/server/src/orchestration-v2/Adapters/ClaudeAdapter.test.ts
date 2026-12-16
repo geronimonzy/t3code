@@ -1,4 +1,5 @@
-// oxlint-disable effecttsgo/node-builtin-import -- workflow fixtures use files and the fake Claude CLI uses Node streams
+// oxlint-disable effecttsgo/node-builtin-import -- workflow fixtures use files, the fake Claude CLI uses Node streams, and worktree tests build a real git repository
+import * as NodeChildProcess from "node:child_process";
 import * as NodeEvents from "node:events";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -10399,6 +10400,176 @@ describe("ClaudeAdapter subagents, workflows & native goals", () => {
             }),
           );
         }).pipe(Effect.provide(layerAdapterTest)),
+    );
+  });
+
+  describe("worktrees", () => {
+    const git = (cwd: string, ...args: ReadonlyArray<string>) =>
+      NodeChildProcess.execFileSync("git", ["-c", "commit.gpgsign=false", ...args], {
+        cwd,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          GIT_AUTHOR_NAME: "t3",
+          GIT_AUTHOR_EMAIL: "t3@example.com",
+          GIT_COMMITTER_NAME: "t3",
+          GIT_COMMITTER_EMAIL: "t3@example.com",
+        },
+      }).trim();
+
+    // A repository with one commit and a linked worktree on branch "feature".
+    const makeRepositoryWithWorktree = Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const root = NodeFS.realpathSync(
+        yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-claude-worktree-" }),
+      );
+      const repository = `${root}/repo`;
+      const worktree = `${root}/repo-feature`;
+      NodeFS.mkdirSync(repository);
+      git(repository, "init", "-q");
+      git(repository, "commit", "-q", "--allow-empty", "-m", "init");
+      git(repository, "worktree", "add", "-q", "-b", "feature", worktree);
+      NodeFS.mkdirSync(`${worktree}/nested`);
+      return {
+        root,
+        repository,
+        worktree,
+        mainBranch: git(repository, "branch", "--show-current"),
+      };
+    });
+
+    const callHook = (
+      matchers: ReadonlyArray<ClaudeSdk.HookCallbackMatcher> | undefined,
+      input: Record<string, unknown>,
+    ): Effect.Effect<void> =>
+      Effect.forEach(
+        (matchers ?? []).flatMap((matcher) => matcher.hooks),
+        (hook) =>
+          Effect.promise((signal) =>
+            hook(
+              {
+                session_id: NATIVE_SESSION,
+                transcript_path: "/tmp/transcript.jsonl",
+                ...input,
+              } as Parameters<typeof hook>[0],
+              undefined,
+              { signal },
+            ),
+          ),
+        { discard: true },
+      );
+
+    it.effect("records a subagent's worktree, and its removal once the subagent ends", () =>
+      Effect.gen(function* () {
+        const { root, repository, worktree } = yield* makeRepositoryWithWorktree;
+        const expected = { path: worktree, branch: "feature" };
+        assert.deepEqual(
+          yield* ClaudeAdapter.resolveLinkedGitWorktree(`${worktree}/nested`),
+          expected,
+        );
+        assert.isNull(yield* ClaudeAdapter.resolveLinkedGitWorktree(repository));
+        assert.isNull(yield* ClaudeAdapter.resolveLinkedGitWorktree(root));
+
+        const h = yield* makeClaudeHarness({ runtimePolicy: { cwd: repository } });
+        yield* h.startTurn("Look in a worktree, but change nothing.");
+        yield* h.claude.emitAndWait(
+          subagentStarted({
+            taskId: "agent-worktree",
+            toolUseId: "toolu-worktree-agent",
+            isBackgrounded: false,
+          }),
+        );
+        yield* h.harness.awaitEventOf("subagent.updated", (e) => e.subagent.status === "running");
+        const toolCallFrom = (cwd: string, agentId?: string) =>
+          callHook(h.claude.latestOptions()?.hooks?.PreToolUse, {
+            hook_event_name: "PreToolUse",
+            cwd,
+            ...(agentId === undefined ? {} : { agent_id: agentId }),
+            tool_name: "Bash",
+            tool_input: { command: "ls" },
+            tool_use_id: "toolu-ls",
+          });
+        // The main agent in a worktree is not a subagent; the first subagent call records its folder.
+        yield* toolCallFrom(worktree);
+        yield* toolCallFrom(`${worktree}/nested`, "agent-worktree");
+        yield* toolCallFrom(repository, "agent-worktree");
+
+        // Claude removes an untouched worktree when the subagent ends.
+        git(repository, "worktree", "remove", worktree);
+        yield* h.claude.emitAndWait(
+          F.taskNotification({
+            taskId: "agent-worktree",
+            toolUseId: "toolu-worktree-agent",
+            summary: "Nothing to change.",
+          }),
+        );
+        yield* h.finishTurn();
+        const worktrees = h.harness
+          .eventsOf("subagent.updated")
+          .flatMap((e) => (e.subagent.worktree === undefined ? [] : [e.subagent.worktree]));
+        assert.deepEqual(worktrees.at(0), expected);
+        assert.isTrue(worktrees.slice(0, -1).every((entry) => entry?.path === worktree));
+        assert.isNull(worktrees.at(-1));
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+    );
+
+    it.effect("moves the thread when Claude moves its session to another checkout", () =>
+      Effect.gen(function* () {
+        const { root, repository, worktree, mainBranch } = yield* makeRepositoryWithWorktree;
+        const otherRepository = `${root}/other`;
+        NodeFS.mkdirSync(otherRepository);
+        git(otherRepository, "init", "-q");
+        NodeFS.mkdirSync(`${repository}/src`);
+        const h = yield* makeClaudeHarness({ runtimePolicy: { cwd: repository } });
+        yield* h.startTurn("Work in a worktree.");
+        const hooks = () => h.claude.latestOptions()?.hooks;
+        const moveTo = (newCwd: string, agentId?: string) =>
+          callHook(hooks()?.CwdChanged, {
+            hook_event_name: "CwdChanged",
+            cwd: newCwd,
+            old_cwd: repository,
+            new_cwd: newCwd,
+            ...(agentId === undefined ? {} : { agent_id: agentId }),
+          });
+
+        // A subagent's folder and a subfolder of the thread's checkout move nothing.
+        yield* moveTo(worktree, "agent-elsewhere");
+        yield* moveTo(`${repository}/src`);
+        yield* moveTo(worktree);
+        assert.strictEqual(h.runtime.providerSession.cwd, worktree);
+        // Within the worktree, or out to another repository, the thread stays.
+        yield* moveTo(`${worktree}/nested`);
+        yield* moveTo(otherRepository);
+        // ExitWorktree(remove) deletes the checkout before its hook runs and fires no CwdChanged.
+        git(repository, "worktree", "remove", "--force", worktree);
+        const postToolUse = hooks()?.PostToolUse;
+        assert.strictEqual(postToolUse?.[0]?.matcher, "EnterWorktree|ExitWorktree");
+        yield* callHook(postToolUse, {
+          hook_event_name: "PostToolUse",
+          cwd: worktree,
+          tool_name: "ExitWorktree",
+          tool_input: {},
+          tool_response: { action: "remove", originalCwd: repository, worktreePath: worktree },
+          tool_use_id: "toolu-exit-worktree",
+        });
+        yield* h.finishTurn();
+
+        assert.deepEqual(
+          h.harness
+            .eventsOf("provider_thread.workspace_moved")
+            .map(({ threadId, checkoutPath, branch }) => ({ threadId, checkoutPath, branch })),
+          [
+            { threadId: h.threadId, checkoutPath: worktree, branch: "feature" },
+            { threadId: h.threadId, checkoutPath: repository, branch: mainBranch },
+          ],
+        );
+        // Each move persists the session's cwd, so a later model change does not restart it.
+        const sessionCwds = h.harness
+          .eventsOf("provider_session.updated")
+          .map((e) => e.providerSession.cwd);
+        const cwdChanges = sessionCwds.filter((cwd, index) => cwd !== sessionCwds[index - 1]);
+        assert.deepEqual(cwdChanges.slice(-2), [worktree, repository]);
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
     );
   });
 });

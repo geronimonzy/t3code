@@ -62,6 +62,11 @@ describe("inlineCodeFilePathCandidate", () => {
     ["$HOME/.zshrc", null],
     ["$XDG_CONFIG_HOME/app/config.toml", null],
     ["routes/$threadId.tsx", "routes/$threadId.tsx"],
+    // a trailing slash marks a folder, which needs no extension
+    [".claude/worktrees/", ".claude/worktrees/"],
+    ["apps/web/src/", "apps/web/src/"],
+    ["apps/web/src", null],
+    ["src/main.ts/", null],
   ])("distinguishes file paths from code and hostnames in %s", (source, candidate) => {
     expect(inlineCodeFilePathCandidate(source)).toBe(candidate);
   });

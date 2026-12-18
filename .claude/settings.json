@@ -1,0 +1,8 @@
+{
+  "skillOverrides": {
+    "baseline-ui": "on",
+    "fixing-accessibility": "on",
+    "fixing-motion-performance": "on",
+    "stitch": "on"
+  }
+}
